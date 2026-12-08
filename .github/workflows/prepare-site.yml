@@ -14,6 +14,7 @@ jobs:
     if: >-
       ${{ github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.path == '.github/workflows/runtime-ci.yml' &&
           github.event.workflow_run.head_branch == 'main' &&
           github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-24.04
@@ -48,10 +49,12 @@ jobs:
           node-version: 24
           cache: npm
       - name: Use the repository npm version
-        run: npm install --global npm@12.2.0
+        run: npm install --global --ignore-scripts npm@12.2.0
       - name: Install locked dependencies
         run: npm ci
       - name: Build production workspaces
+        env:
+          PYAI_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
         run: npm run build
       - name: Prepare web files and exact build provenance
         run: |
@@ -71,23 +74,33 @@ jobs:
           files = []
           for path in paths:
               relative = path.relative_to(source)
+              rel_posix = relative.as_posix()
               mode = path.lstat().st_mode
-              if any(part.startswith(".") for part in relative.parts):
-                  raise SystemExit("Hidden build entries require explicit receiving review")
+              if any(part.startswith(".") for part in relative.parts) and rel_posix != ".htaccess":
+                  raise SystemExit(f"Hidden build entries require explicit receiving review: {rel_posix}")
               if stat.S_ISREG(mode):
                   files.append((path, relative))
               elif not stat.S_ISDIR(mode):
                   raise SystemExit("Build output must contain only regular files and directories")
-          if not any(relative.as_posix() == "index.html" for _, relative in files):
-              raise SystemExit("Web build has no regular index.html")
+
+          by_name = {relative.as_posix(): path for path, relative in files}
+          for required in ("index.html", ".htaccess", "version.json", "program-directory.json"):
+              if required not in by_name or by_name[required].stat().st_size == 0:
+                  raise SystemExit(f"Web build has no non-empty regular {required}")
+
+          expected_htaccess = Path("deploy/.htaccess").read_bytes()
+          if by_name[".htaccess"].read_bytes() != expected_htaccess:
+              raise SystemExit("Web build .htaccess does not match deploy/.htaccess")
+
+          version = json.loads(by_name["version.json"].read_text(encoding="utf-8"))
+          if version.get("app") != "pick-your-ai-leaderboard" or version.get("commit") != os.environ["SOURCE_SHA"]:
+              raise SystemExit("Web build version.json does not match checked source commit")
 
           output = Path(os.environ["RUNNER_TEMP"]) / "site-build"
           output.mkdir()
           entries = []
           for path, relative in files:
               data = path.read_bytes()
-              if relative.as_posix() == "index.html" and not data:
-                  raise SystemExit("Web build has an empty index.html")
               target = output / "public" / relative
               target.parent.mkdir(parents=True, exist_ok=True)
               target.write_bytes(data)
@@ -114,6 +127,13 @@ jobs:
               json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
           print(f"Prepared {len(entries)} web files for source {os.environ['SOURCE_SHA']}")
           PY
+          python3 scripts/deploy/verify-provenance.py \
+            --artifact-dir "${RUNNER_TEMP}/site-build" \
+            --expected-repo "${GITHUB_REPOSITORY}" \
+            --expected-sha "${SOURCE_SHA}" \
+            --expected-prepare-run-id "${GITHUB_RUN_ID}" \
+            --expected-workflow-commit "${GITHUB_WORKFLOW_SHA}" \
+            --expected-htaccess "deploy/.htaccess"
       - name: Retain the source-bound build candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -121,5 +141,5 @@ jobs:
           path: ${{ runner.temp }}/site-build/
           if-no-files-found: error
           retention-days: 7
-          include-hidden-files: false
+          include-hidden-files: true
           overwrite: false
