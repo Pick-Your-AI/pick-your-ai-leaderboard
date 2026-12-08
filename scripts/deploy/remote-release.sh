@@ -239,13 +239,26 @@ case "$cmd" in
     ;;
   restore)
     expected_failed="${1:-}"
+    phase="${2:-any}"
     if [ -n "$expected_failed" ]; then need_sha "$expected_failed"; fi
+    case "$phase" in
+      any|activating|activated) ;;
+      *) die "invalid restore phase '$phase' (expected any|activating|activated)" ;;
+    esac
     target="$(cat "$STATE/restore" 2>/dev/null || true)"
     failed="$(cat "$STATE/current" 2>/dev/null || true)"
     activating="$(cat "$STATE/activating" 2>/dev/null || true)"
-    if [ -n "$expected_failed" ] && [ "$activating" != "$expected_failed" ] && [ "$failed" != "$expected_failed" ]; then
-      log "skipped restore for $expected_failed (docroot was not modified; current=${failed:-none})"
-      exit 0
+    if [ -n "$expected_failed" ]; then
+      if [ "$phase" = "activating" ] && [ "$activating" != "$expected_failed" ]; then
+        log "skipped restore for $expected_failed (activation did not reach sync; current=${failed:-none})"
+        exit 0
+      elif [ "$phase" = "activated" ] && [ "$failed" != "$expected_failed" ]; then
+        log "skipped restore for $expected_failed (not current release; current=${failed:-none})"
+        exit 0
+      elif [ "$phase" = "any" ] && [ "$activating" != "$expected_failed" ] && [ "$failed" != "$expected_failed" ]; then
+        log "skipped restore for $expected_failed (docroot was not modified; current=${failed:-none})"
+        exit 0
+      fi
     fi
     existed=()
     for p in "${PRESERVE[@]}"; do

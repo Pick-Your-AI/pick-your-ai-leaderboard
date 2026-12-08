@@ -213,7 +213,9 @@ for missing in "/assets/does-not-exist-$SHA.js" "/does-not-exist-$SHA.json"; do
 done
 
 # 7. Dotfiles blocked (403/404) and /.well-known preserved (404 when absent, never 403 or 200 SPA).
-htcode="$(c -o /dev/null -w '%{http_code}' --max-time 15 "$BASE/.htaccess" || printf '000')"
+if ! htcode="$(c -o /dev/null -w '%{http_code}' --max-time 15 "$BASE/.htaccess")"; then
+  htcode="000"
+fi
 if [ "$htcode" = "403" ] || [ "$htcode" = "404" ]; then
   ok "dotfile /.htaccess blocked ($htcode)"
 else
@@ -221,7 +223,9 @@ else
 fi
 
 rm -f "$TMPDIR_VERIFY/wk"
-wk="$(c -o "$TMPDIR_VERIFY/wk" -w '%{http_code}' --max-time 15 "$BASE/.well-known/pyai-nonexistent" || printf '000')"
+if ! wk="$(c -o "$TMPDIR_VERIFY/wk" -w '%{http_code}' --max-time 15 "$BASE/.well-known/pyai-nonexistent")"; then
+  wk="000"
+fi
 if [ "$wk" = "404" ] && ! grep -q 'id="root"' "$TMPDIR_VERIFY/wk" 2>/dev/null; then
   ok "/.well-known preserved and not rewritten to SPA (404)"
 else
@@ -232,9 +236,11 @@ fi
 # directly against GoDaddy origin they must return 404 (case-insensitively).
 for backend in /api/v1/health /API/v1/health /controls/auth/login /webhooks/github; do
   rm -f "$TMPDIR_VERIFY/backend"
-  bcode="$(c -o "$TMPDIR_VERIFY/backend" -w '%{http_code}' --max-time 15 "$BASE$backend" || printf '000')"
-  if [ "$bcode" = "000" ]; then
-    bad "backend path $backend request failed (HTTP 000)"
+  if ! bcode="$(c -o "$TMPDIR_VERIFY/backend" -w '%{http_code}' --max-time 15 "$BASE$backend")"; then
+    bcode="000"
+  fi
+  if ! [[ "$bcode" =~ ^[1-5][0-9]{2}$ ]]; then
+    bad "backend path $backend request failed (HTTP $bcode)"
   elif grep -q 'id="root"' "$TMPDIR_VERIFY/backend" 2>/dev/null; then
     bad "backend path $backend served SPA HTML ($bcode)"
   else
@@ -242,7 +248,9 @@ for backend in /api/v1/health /API/v1/health /controls/auth/login /webhooks/gith
   fi
   if [ -n "$ORIGIN_IP" ]; then
     rm -f "$TMPDIR_VERIFY/origin-backend"
-    ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --connect-to "$HOST:443:$ORIGIN_IP:443" "$BASE$backend" || printf '000')"
+    if ! ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --connect-to "$HOST:443:$ORIGIN_IP:443" "$BASE$backend")"; then
+      ocode="000"
+    fi
     if [ "$ocode" = "404" ] && ! grep -q 'id="root"' "$TMPDIR_VERIFY/origin-backend" 2>/dev/null; then
       ok "origin $backend -> 404"
     else
@@ -256,14 +264,20 @@ http_resolve=()
 if [ "${#extra_resolve[@]}" -gt 0 ] && [ -n "$ORIGIN_IP" ]; then
   http_resolve=(--connect-to "$HOST:80:$ORIGIN_IP:80")
 fi
-loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 "${http_resolve[@]}" "http://$HOST/leaderboards" || printf '000 ')"
+if ! loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 "${http_resolve[@]}" "http://$HOST/leaderboards")"; then
+  loc="000 "
+fi
 [[ "$loc" == 30[18]\ https://$HOST/leaderboards ]] && ok "http -> https ($loc)" || bad "http redirect: $loc"
 
 if [ -n "$ORIGIN_IP" ]; then
-  www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --connect-to "www.$HOST:80:$ORIGIN_IP:80" "http://www.$HOST/leaderboards?x=1" || printf '000 ')"
+  if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --connect-to "www.$HOST:80:$ORIGIN_IP:80" "http://www.$HOST/leaderboards?x=1")"; then
+    www_loc="000 "
+  fi
   [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] && ok "www -> canonical on origin ($www_loc)" || bad "www redirect on origin: $www_loc"
 elif [ "${VERIFY_WWW:-0}" = "1" ]; then
-  www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 "https://www.$HOST/leaderboards?x=1" || printf '000 ')"
+  if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 "https://www.$HOST/leaderboards?x=1")"; then
+    www_loc="000 "
+  fi
   [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] && ok "www -> canonical ($www_loc)" || bad "www redirect: $www_loc"
 fi
 

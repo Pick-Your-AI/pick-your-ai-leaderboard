@@ -92,8 +92,8 @@ test("deploy/.htaccess preserves embedded meta CSP and enforces static origin ru
     "RewriteCond %{REQUEST_URI} !^/program-directory\\.json$ [NC]",
     "RewriteCond %{REQUEST_URI} !\\.(?:js|mjs|cjs|css|map|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|webmanifest|xml|txt|pdf|wasm)$ [NC]",
     "RewriteRule ^ index.html [L]",
-    'Header always set Cache-Control "public, max-age=31536000, immutable" "expr=%{REQUEST_STATUS} == 200"',
-    'Header always set Cache-Control "no-cache, must-revalidate" "expr=%{REQUEST_STATUS} != 200"',
+    "Header always set Cache-Control \"public, max-age=31536000, immutable\" \"expr=%{REQUEST_STATUS} in {'200', '206', '304'}\"",
+    "Header always set Cache-Control \"no-cache, must-revalidate\" \"expr=!(%{REQUEST_STATUS} in {'200', '206', '304'})\"",
     'Header always set Cache-Control "no-cache, must-revalidate"',
     `Header always set Content-Security-Policy "${documentHeaders["Content-Security-Policy"]}"`,
     `Header always set X-Content-Type-Options "${documentHeaders["X-Content-Type-Options"]}"`,
@@ -244,8 +244,10 @@ test("remote-release.sh enforces isolation rails and runs prepare/finalize/valid
     await assert.rejects(stat(join(docroot, "assets", "index-v1.js")), { code: "ENOENT" });
     assert.ok((await stat(join(docroot, "assets", "index-v2.js"))).isFile());
 
-    // Pre-flight restore guard (C1): if an unactivated SHA fails pre-flight, `restore <shaBad>` must NOT downgrade sha2!
-    await runRemoteRelease(mockHome, ["restore", shaBad]);
+    // Pre-flight restore guard (C1/R3): if activate failed before sync (even for the active SHA),
+    // `restore <sha> activating` must NOT downgrade or wipe the live docroot.
+    await runRemoteRelease(mockHome, ["restore", shaBad, "activating"]);
+    await runRemoteRelease(mockHome, ["restore", sha2, "activating"]);
     assert.match(await readFile(join(docroot, "index.html"), "utf8"), />v2</);
 
     const status2 = await runRemoteRelease(mockHome, ["status"]);
