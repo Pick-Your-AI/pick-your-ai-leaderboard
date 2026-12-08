@@ -36,7 +36,7 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
 
 - **Backend route safety:** `deploy/.htaccess` explicitly returns HTTP `404` for `/api/*`, `/controls/*`, and `/webhooks/*` if any request reaches GoDaddy directly bypassing Cloudflare edge routing — it never falls back to `index.html` for API, contributor-control, or signed webhook paths.
 - **Composed Content-Security-Policy:** `apps/web/vite.config.ts` and `apps/web/security-policy.ts` bake the full `<meta http-equiv="Content-Security-Policy">` (including `connect-src` bound to the exact configured API origin) directly into `index.html`. `deploy/.htaccess` sends **only** the header-only `Content-Security-Policy: frame-ancestors 'none'` so it composes with the embedded meta CSP without introducing a conflicting `connect-src`, alongside `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security: max-age=31536000`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and `Header unset X-Powered-By`.
-- **Caching policy:** Content-hashed `/assets/*` files are served with `Cache-Control: public, max-age=31536000, immutable`. `index.html`, `version.json`, `program-directory.json`, and all SPA client routes (`/leaderboards/*`, `/contributors/*`, `/contributions/*`, `/activity`, `/methodology/*`, `/coverage`, `/corrections`, `/account`, `/admin`, `/live`, `/start`, `/programs/*`) are served with `Cache-Control: no-cache, must-revalidate`.
+- **Caching policy:** Content-hashed `/assets/*` HTTP `200` responses are served with `Cache-Control: public, max-age=31536000, immutable` (non-`200` error responses under `/assets/*` are never cached immutably). `index.html`, `version.json`, `program-directory.json`, and all SPA client routes (`/leaderboards/*`, `/contributors/*`, `/contributions/*`, `/activity`, `/methodology/*`, `/coverage`, `/corrections`, `/account`, `/admin`, `/live`, `/start`, `/programs/*`, `/projects/*`, `/prototype`) are served with `Cache-Control: no-cache, must-revalidate`.
 
 ---
 
@@ -77,13 +77,13 @@ With the workspace `cf` CLI (authenticated via `cf auth login` or a scoped `CLOU
 Cloudflare Universal SSL covers `*.pickyour.ai`. Leave zone SSL mode on **Full (strict)**. If you also want `https://www.leaderboard.pickyour.ai` to redirect at the edge, ensure a certificate/record covers `www.leaderboard.pickyour.ai`; `deploy/.htaccess` redirects `www.leaderboard.pickyour.ai` → `https://leaderboard.pickyour.ai` (`301`) on the origin as well.
 
 > [!IMPORTANT]
-> Before enabling public traffic to the dynamic backend API, review the 48 KiB maximum-scope URL capacity contract in [hosting-architecture.md](hosting-architecture.md#ingress-must-preserve-the-supported-url-capacity) and route `/api/*`, `/controls/*`, and `/webhooks/*` to the qualified backend runtime rather than GoDaddy.
+> **URL-capacity and shared-origin boundaries:** Cloudflare's edge caps request URIs at 32 KiB and GoDaddy shared Apache defaults to an 8 KiB `LimitRequestLine`, which applies to SPA deep-link query strings as well as `/api/*`. Consequently, GoDaddy + Cloudflare serves standard-scope static UI only and does **not** satisfy the 48 KiB maximum-scope URL capacity gate in [hosting-architecture.md](hosting-architecture.md#ingress-must-preserve-the-supported-url-capacity) required before full public launch (`#131`). Additionally, shared cPanel hosting cannot restrict port 80/443 exclusively to Cloudflare IPs, so do not rely on Cloudflare Access alone to keep static frontend assets confidential.
 
 ### 3. GitHub Actions `production` environment
 
 In `Pick-Your-AI/pick-your-ai-leaderboard` → **Settings → Environments → `production`** (deployment branch policy: `main` only):
 
-#### Secrets
+#### Environment secrets (`production`)
 
 | Name | Purpose |
 | --- | --- |
@@ -92,7 +92,7 @@ In `Pick-Your-AI/pick-your-ai-leaderboard` → **Settings → Environments → `
 | `CF_ACCESS_CLIENT_ID` | _(Optional)_ Cloudflare Access Service Token Client ID if pre-launch Access gating is enabled |
 | `CF_ACCESS_CLIENT_SECRET` | _(Optional)_ Cloudflare Access Service Token Client Secret if pre-launch Access gating is enabled |
 
-#### Variables
+#### Environment variables (`production`)
 
 | Name | Value |
 | --- | --- |
@@ -100,7 +100,14 @@ In `Pick-Your-AI/pick-your-ai-leaderboard` → **Settings → Environments → `
 | `GODADDY_HOST` | `107.180.118.46` |
 | `GODADDY_PORT` | `22` |
 | `GODADDY_USERNAME` | `ofufzq652wn5` |
-| `DEPLOY_DISPATCHERS` | _(Repository variable)_ Comma-separated GitHub logins authorized to trigger manual deploys and rollbacks |
+
+#### Repository variable (repository level, not inside `production`)
+
+Because job-level `if:` expressions evaluate before entering the `production` environment, configure `DEPLOY_DISPATCHERS` under **Settings → Secrets and variables → Actions → Variables (Repository variables)** without spaces around commas:
+
+| Name | Value |
+| --- | --- |
+| `DEPLOY_DISPATCHERS` | Comma-separated GitHub logins authorized to trigger manual deploys and rollbacks (e.g., `CompleteDotTech`) |
 
 ---
 

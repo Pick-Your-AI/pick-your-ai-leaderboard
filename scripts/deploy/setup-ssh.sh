@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# Writes the deploy key and pinned host keys from environment secrets and defines the
+# Writes the deploy key, pinned host keys, and isolated SSH config for the
 # `pyai-leaderboard` SSH alias. Never prints key material.
 # Inputs (env): SSH_KEY, KNOWN_HOSTS, HOST, PORT, USER_NAME.
 set -euo pipefail
 : "${SSH_KEY:?}" "${KNOWN_HOSTS:?}" "${HOST:?}" "${USER_NAME:?}"
 PORT="${PORT:-22}"
 
+# Strictly validate config values to prevent OpenSSH directive injection.
+[[ "$HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "setup-ssh: invalid HOST" >&2; exit 1; }
+[[ "$PORT" =~ ^[1-9][0-9]*$ ]] && [ "$PORT" -le 65535 ] || { echo "setup-ssh: invalid PORT" >&2; exit 1; }
+[[ "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "setup-ssh: invalid USER_NAME" >&2; exit 1; }
+
 umask 077
 mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+
 printf '%s\n' "$SSH_KEY" | tr -d '\r' >~/.ssh/pyai_leaderboard_key
 printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' >~/.ssh/pyai_leaderboard_known_hosts
-cat >>~/.ssh/config <<EOF
+cat >~/.ssh/pyai_leaderboard_config <<EOF
 Host pyai-leaderboard
   HostName $HOST
   Port $PORT
@@ -25,7 +32,20 @@ Host pyai-leaderboard
   ServerAliveInterval 15
   ServerAliveCountMax 4
 EOF
+chmod 600 ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config
+
+include_line="Include ~/.ssh/pyai_leaderboard_config"
+touch ~/.ssh/config
 chmod 600 ~/.ssh/config
+if ! grep -Fxq "$include_line" ~/.ssh/config; then
+  tmp_cfg="$(mktemp ~/.ssh/config.XXXXXX)"
+  {
+    printf '%s\n' "$include_line"
+    cat ~/.ssh/config
+  } >"$tmp_cfg"
+  chmod 600 "$tmp_cfg"
+  mv "$tmp_cfg" ~/.ssh/config
+fi
 
 # Fail early (without echoing anything sensitive) if the key or host pin is wrong.
 ssh pyai-leaderboard 'echo "ssh ok: $(whoami)@$(hostname -s)"'

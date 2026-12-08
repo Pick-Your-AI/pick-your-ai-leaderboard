@@ -39,6 +39,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.rollback_to == '' &&
+      github.actor == github.triggering_actor &&
       contains(format(',{0},', vars.DEPLOY_DISPATCHERS), format(',{0},', github.triggering_actor))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -91,6 +92,7 @@ jobs:
           artifact_name="$(python3 - "$run_json" "$artifacts_json" <<'PY'
           import json
           import os
+          import re
           import sys
 
           run_data = json.loads(sys.argv[1])
@@ -102,6 +104,10 @@ jobs:
 
           if run_data.get("path") != ".github/workflows/prepare-site.yml":
               raise SystemExit(f"Run {prepare_run_id} is not prepare-site.yml ({run_data.get('path')!r})")
+          if run_data.get("event") != "workflow_run":
+              raise SystemExit(f"Run {prepare_run_id} event mismatch: {run_data.get('event')!r} != 'workflow_run'")
+          if run_data.get("head_branch") != "main":
+              raise SystemExit(f"Run {prepare_run_id} branch mismatch: {run_data.get('head_branch')!r} != 'main'")
           if run_data.get("status") != "completed" or run_data.get("conclusion") != "success":
               raise SystemExit(
                   f"Run {prepare_run_id} did not succeed (status={run_data.get('status')!r}, conclusion={run_data.get('conclusion')!r})"
@@ -109,16 +115,19 @@ jobs:
           repo_full = (run_data.get("repository") or {}).get("full_name")
           if repo_full != expected_repo:
               raise SystemExit(f"Run {prepare_run_id} repository mismatch: {repo_full!r} != {expected_repo!r}")
+          head_repo_full = (run_data.get("head_repository") or {}).get("full_name")
+          if head_repo_full != expected_repo:
+              raise SystemExit(f"Run {prepare_run_id} head_repository mismatch: {head_repo_full!r} != {expected_repo!r}")
 
-          prefix = f"site-build-{expected_sha}-"
-          mid_marker = f"-{prepare_run_id}-"
+          name_re = re.compile(
+              rf"^site-build-{re.escape(expected_sha)}-[1-9][0-9]*-[1-9][0-9]*-{re.escape(prepare_run_id)}-[1-9][0-9]*$"
+          )
           matches = [
               a["name"]
               for a in artifacts_data.get("artifacts", [])
               if not a.get("expired")
               and isinstance(a.get("name"), str)
-              and a["name"].startswith(prefix)
-              and mid_marker in a["name"]
+              and name_re.fullmatch(a["name"])
           ]
           if explicit_name:
               if explicit_name not in matches:
@@ -171,8 +180,9 @@ jobs:
         run: |
           set -euo pipefail
           staging="$(ssh pyai-leaderboard 'bash -s' -- prepare "$SOURCE_SHA" < scripts/deploy/remote-release.sh | tail -n 1)"
-          [[ "$staging" == */leaderboard-releases/.incoming-"$SOURCE_SHA" ]]
-          rsync -rlptzc --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r -e ssh \
+          [[ "$staging" =~ ^/[A-Za-z0-9._/-]+/leaderboard-releases/\.incoming-${SOURCE_SHA}$ ]]
+          [[ "$staging" != *..* ]]
+          rsync -rptzcs --no-links --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r -e ssh \
             "${RUNNER_TEMP}/site-build/public/" "pyai-leaderboard:$staging/"
           ssh pyai-leaderboard 'bash -s' -- finalize "$SOURCE_SHA" < scripts/deploy/remote-release.sh
 
@@ -197,7 +207,7 @@ jobs:
         if: failure() && (steps.activate.outcome == 'success' || steps.activate.outcome == 'failure')
         shell: bash
         run: |
-          ssh pyai-leaderboard 'bash -s' -- restore < scripts/deploy/remote-release.sh
+          ssh pyai-leaderboard 'bash -s' -- restore "$SOURCE_SHA" < scripts/deploy/remote-release.sh
           ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh
 
       - name: Prune old releases (keep 5)
@@ -208,23 +218,29 @@ jobs:
       - name: Summary
         if: always()
         shell: bash
+        env:
+          ARTIFACT_NAME: ${{ steps.resolve.outputs.artifact_name }}
+          ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
         run: |
           {
             echo "### Leaderboard static deploy"
             echo "- Source commit: \`$SOURCE_SHA\`"
             echo "- Prepare run ID: \`$PREPARE_RUN_ID\`"
-            echo "- Artifact: \`${{ steps.resolve.outputs.artifact_name }}\`"
+            echo "- Artifact: \`${ARTIFACT_NAME:-<unresolved>}\`"
             echo "- URL: $PRODUCTION_URL"
-            echo "- Activate: ${{ steps.activate.outcome }} · Verify: ${{ steps.verify.outcome }}"
-            echo '```'
-            ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
-            echo '```'
+            echo "- Activate: ${ACTIVATE_OUTCOME:-skipped} · Verify: ${VERIFY_OUTCOME:-skipped}"
+            if [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
+              echo '```'
+              ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
+              echo '```'
+            fi
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Remove SSH key
         if: always()
         shell: bash
-        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts
+        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config
 
   rollback-static:
     name: rollback static (GoDaddy)
@@ -232,6 +248,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.rollback_to != '' &&
+      github.actor == github.triggering_actor &&
       contains(format(',{0},', vars.DEPLOY_DISPATCHERS), format(',{0},', github.triggering_actor))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -247,6 +264,7 @@ jobs:
       TARGET: ${{ inputs.rollback_to }}
       SOURCE_SHA_INPUT: ${{ inputs.source_sha }}
       PREPARE_RUN_ID_INPUT: ${{ inputs.prepare_run_id }}
+      ARTIFACT_NAME_INPUT: ${{ inputs.artifact_name }}
       PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
       GODADDY_HOST: ${{ vars.GODADDY_HOST }}
     steps:
@@ -255,11 +273,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || { echo "rollback_to must be a full 40-char lowercase sha" >&2; exit 1; }
-          if [ -n "$SOURCE_SHA_INPUT" ] || [ -n "$PREPARE_RUN_ID_INPUT" ]; then
-            echo "rollback_to is mutually exclusive with source_sha and prepare_run_id" >&2
+          if [ -n "$SOURCE_SHA_INPUT" ] || [ -n "$PREPARE_RUN_ID_INPUT" ] || [ -n "$ARTIFACT_NAME_INPUT" ]; then
+            echo "rollback_to is mutually exclusive with source_sha, prepare_run_id, and artifact_name" >&2
             exit 1
           fi
           [ -n "$PRODUCTION_URL" ] || { echo "PRODUCTION_URL environment variable is required" >&2; exit 1; }
+          [ -n "$GODADDY_HOST" ] || { echo "GODADDY_HOST environment variable is required" >&2; exit 1; }
 
       - name: Check out reviewed deploy tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -300,24 +319,29 @@ jobs:
         if: failure() && (steps.activate.outcome == 'success' || steps.activate.outcome == 'failure')
         shell: bash
         run: |
-          ssh pyai-leaderboard 'bash -s' -- restore < scripts/deploy/remote-release.sh
+          ssh pyai-leaderboard 'bash -s' -- restore "$TARGET" < scripts/deploy/remote-release.sh
           ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh
 
       - name: Summary
         if: always()
         shell: bash
+        env:
+          ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
         run: |
           {
             echo "### Leaderboard static rollback"
             echo "- Target commit: \`$TARGET\`"
             echo "- URL: $PRODUCTION_URL"
-            echo "- Activate: ${{ steps.activate.outcome }} · Verify: ${{ steps.verify.outcome }}"
-            echo '```'
-            ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
-            echo '```'
+            echo "- Activate: ${ACTIVATE_OUTCOME:-skipped} · Verify: ${VERIFY_OUTCOME:-skipped}"
+            if [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
+              echo '```'
+              ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
+              echo '```'
+            fi
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Remove SSH key
         if: always()
         shell: bash
-        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts
+        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config

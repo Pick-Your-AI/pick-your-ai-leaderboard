@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -13,8 +14,23 @@ import sys
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 POS_INT = re.compile(r"^[1-9][0-9]*$")
-ASSET_REF = re.compile(r"""/assets/[^"' >]+""")
+ASSET_REF = re.compile(r"""/assets/[^"' >)]+""")
 REQUIRED_FILES = ("index.html", ".htaccess", "version.json", "program-directory.json")
+EXPECTED_CSP_HEADER = 'Header always set Content-Security-Policy "frame-ancestors \'none\'"'
+EXPECTED_BACKEND_404_RULE = "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]"
+
+
+class CspMetaParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.csp_values: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "meta":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if attr_map.get("http-equiv", "").lower() == "content-security-policy":
+            self.csp_values.append(attr_map.get("content", ""))
 
 
 def fail(message: str) -> None:
@@ -28,6 +44,14 @@ def is_regular_file(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISREG(mode)
+
+
+def read_utf8(path: Path, label: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        fail(f"unable to read {label} as UTF-8: {exc}")
+    raise AssertionError("unreachable")
 
 
 def verify_artifact(
@@ -51,14 +75,15 @@ def verify_artifact(
         fail("missing regular build-provenance.json")
 
     try:
-        provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        provenance = json.loads(read_utf8(provenance_path, "build-provenance.json"))
+    except json.JSONDecodeError as exc:
         fail(f"unable to parse build-provenance.json: {exc}")
 
     if not isinstance(provenance, dict):
         fail("build-provenance.json must be a JSON object")
-    if provenance.get("schema_version") != 1:
-        fail(f"unsupported provenance schema_version: {provenance.get('schema_version')!r}")
+    schema_version = provenance.get("schema_version")
+    if type(schema_version) is not int or schema_version != 1:
+        fail(f"unsupported provenance schema_version: {schema_version!r}")
     if provenance.get("kind") != "static-build-preparation":
         fail(f"unexpected provenance kind: {provenance.get('kind')!r}")
 
@@ -81,6 +106,9 @@ def verify_artifact(
         fail(f"preparation.run_id mismatch: {preparation.get('run_id')!r} != {expected_prepare_run_id!r}")
     if not POS_INT.fullmatch(str(preparation.get("run_attempt", ""))):
         fail(f"invalid preparation.run_attempt: {preparation.get('run_attempt')!r}")
+    expected_workflow_ref = f"{expected_repo}/.github/workflows/prepare-site.yml@refs/heads/main"
+    if preparation.get("workflow_ref") != expected_workflow_ref:
+        fail(f"preparation.workflow_ref mismatch: {preparation.get('workflow_ref')!r} != {expected_workflow_ref!r}")
     if not HEX40.fullmatch(str(preparation.get("workflow_commit", ""))):
         fail(f"invalid preparation.workflow_commit: {preparation.get('workflow_commit')!r}")
 
@@ -112,7 +140,8 @@ def verify_artifact(
             fail(f"unsafe manifest file path: {rel_posix!r}")
         if rel_posix in manifest_map:
             fail(f"duplicate manifest entry: {rel_posix}")
-        if not isinstance(entry.get("bytes"), int) or entry["bytes"] < 0:
+        byte_len = entry.get("bytes")
+        if type(byte_len) is not int or byte_len < 0:
             fail(f"invalid byte count for {rel_posix}")
         sha = entry.get("sha256")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
@@ -135,29 +164,43 @@ def verify_artifact(
             fail(f"sha256 mismatch for {rel_posix}: {digest} != {entry['sha256']}")
 
     for req in REQUIRED_FILES:
-        if req not in actual_files or actual_files[req].stat().st_size == 0:
+        if req not in manifest_map or manifest_map[req]["bytes"] == 0:
             fail(f"required release file missing or empty: {req}")
 
-    js_assets = [p for p in actual_files if p.startswith("assets/") and p.endswith(".js") and actual_files[p].stat().st_size > 0]
+    js_assets = [p for p, entry in manifest_map.items() if p.startswith("assets/") and p.endswith(".js") and entry["bytes"] > 0]
     if not js_assets:
         fail("artifact public/assets/ contains no non-empty JS assets")
 
-    index_html = actual_files["index.html"].read_text(encoding="utf-8")
-    if 'http-equiv="Content-Security-Policy"' not in index_html:
-        fail("public/index.html is missing Vite embedded Content-Security-Policy meta tag")
-    for ref in sorted(set(ASSET_REF.findall(index_html))):
-        rel_ref = ref.lstrip("/")
+    index_html = read_utf8(actual_files["index.html"], "public/index.html")
+    parser = CspMetaParser()
+    parser.feed(index_html)
+    if not any("default-src 'none'" in val for val in parser.csp_values):
+        fail("public/index.html is missing valid Vite embedded Content-Security-Policy meta tag")
+
+    asset_refs = sorted(set(ASSET_REF.findall(index_html)))
+    if not asset_refs:
+        fail("public/index.html references no /assets/ files")
+    for ref in asset_refs:
+        rel_ref = ref.split("?", 1)[0].split("#", 1)[0].lstrip("/")
+        ref_parts = Path(rel_ref).parts
+        if not rel_ref or ".." in ref_parts or "." in ref_parts:
+            fail(f"public/index.html contains unsafe asset reference: {ref}")
         if rel_ref not in actual_files:
             fail(f"public/index.html references missing asset: {ref}")
 
-    htaccess = actual_files[".htaccess"].read_text(encoding="utf-8")
-    if 'Header always set Content-Security-Policy "frame-ancestors \'none\'"' not in htaccess:
-        fail("public/.htaccess is missing header-only Content-Security-Policy: frame-ancestors 'none'")
-    if "RewriteRule ^(api|controls|webhooks)(/|$) - [R=404,L]" not in htaccess:
-        fail("public/.htaccess is missing backend 404 isolation rule")
+    htaccess_lines = [
+        line.strip()
+        for line in read_utf8(actual_files[".htaccess"], "public/.htaccess").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    csp_headers = [line for line in htaccess_lines if line.startswith("Header ") and "Content-Security-Policy" in line]
+    if csp_headers != [EXPECTED_CSP_HEADER]:
+        fail(f"public/.htaccess must contain only header-only frame-ancestors CSP, found: {csp_headers}")
+    if EXPECTED_BACKEND_404_RULE not in htaccess_lines:
+        fail("public/.htaccess is missing active case-insensitive backend 404 isolation rule")
 
     try:
-        version = json.loads(actual_files["version.json"].read_text(encoding="utf-8"))
+        version = json.loads(read_utf8(actual_files["version.json"], "public/version.json"))
     except json.JSONDecodeError as exc:
         fail(f"public/version.json is invalid JSON: {exc}")
     if version.get("app") != "pick-your-ai-leaderboard":
@@ -169,7 +212,7 @@ def verify_artifact(
             fail(f"public/version.json missing {key}")
 
     try:
-        program_dir = json.loads(actual_files["program-directory.json"].read_text(encoding="utf-8"))
+        program_dir = json.loads(read_utf8(actual_files["program-directory.json"], "public/program-directory.json"))
     except json.JSONDecodeError as exc:
         fail(f"public/program-directory.json is invalid JSON: {exc}")
     if program_dir.get("schemaVersion") != "program-directory/v1":

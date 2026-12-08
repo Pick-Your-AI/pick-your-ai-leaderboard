@@ -9,10 +9,11 @@
 #   ~/leaderboard-releases/.state/current      sha of the active release
 #   ~/leaderboard-releases/.state/previous     sha that was active before it (rollback target)
 #   ~/leaderboard-releases/.state/restore      sha live when the last activation began
+#   ~/leaderboard-releases/.state/activating   sha currently being synced into docroot (transient)
 #   ~/leaderboard-releases/.state/log          append-only activation log (UTC)
 #   ~/leaderboard-releases/backups/            tarball of docroot taken before each activation
 #
-# Commands: prepare | finalize | validate | activate | restore | status | prune [keep]
+# Commands: prepare | finalize | validate | activate | restore [expected_sha] | status | prune [keep]
 set -euo pipefail
 umask 022
 
@@ -27,9 +28,13 @@ die() { echo "remote-release: $*" >&2; exit 1; }
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >>"$STATE/log"; echo "$*"; }
 need_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || die "expected a full 40-char commit sha, got '${1:-}'"; }
 
-# Safety rails: refuse to touch anything outside the leaderboard subdomain docroot.
+# Safety rails: refuse to touch anything outside the real leaderboard subdomain docroot.
 [[ "$DOCROOT" == "$HOME/public_html/leaderboard.pickyour.ai" ]] || die "unexpected docroot $DOCROOT"
-[ -d "$DOCROOT" ] || die "docroot $DOCROOT does not exist (create leaderboard.pickyour.ai domain in cPanel first)"
+[ ! -L "$HOME/public_html" ] && [ -d "$HOME/public_html" ] || die "public_html $HOME/public_html is missing or a symlink"
+[ ! -L "$DOCROOT" ] && [ -d "$DOCROOT" ] || die "docroot $DOCROOT does not exist or is a symlink (create leaderboard.pickyour.ai domain in cPanel first)"
+expected_real_docroot="$(realpath "$HOME/public_html")/leaderboard.pickyour.ai"
+actual_real_docroot="$(realpath "$DOCROOT")"
+[[ "$actual_real_docroot" == "$expected_real_docroot" ]] || die "canonical docroot mismatch ($actual_real_docroot != $expected_real_docroot)"
 mkdir -p "$STATE" "$BACKUPS"
 
 # Serialize release operations on host even across concurrent workflows.
@@ -41,70 +46,126 @@ sync_into_docroot() {
   # --delay-updates stages every changed file and renames them all at the end, so the
   # docroot flips from old to new in one short burst; --delete-delay removes stale files
   # afterwards. Excluded paths (.well-known, cgi-bin) are never modified or deleted.
-  # -rltc only (no -p/-g/-o): never copy the source dir's mode/group onto the docroot itself,
-  # and compare by checksum so same-size files (e.g. version.json or index.html with equal-length
-  # asset hashes) within the same 1-second mtime window are never skipped.
+  # -rtc --no-links (no -l/-p/-g/-o): never copy symlinks or source dir mode/group onto
+  # docroot, and compare by checksum so equal-size files within the same 1-second mtime
+  # window (e.g. version.json or index.html) are never skipped.
   # No process substitution: CloudLinux CageFS has no /dev/fd.
   for p in "${PRESERVE[@]}"; do ex+=("--exclude=/$p"); done
   mode="$(stat -c %a "$DOCROOT")"
-  rsync -rltc --delete-delay --delay-updates "${ex[@]}" "$src/" "$DOCROOT/"
+  rsync -rtc --no-links --delete-delay --delay-updates "${ex[@]}" "$src/" "$DOCROOT/"
   [ "$(stat -c %a "$DOCROOT")" = "$mode" ] || chmod "$mode" "$DOCROOT"
 }
 
 backup_docroot() {
   local stamp
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  tar -C "$DOCROOT" --exclude=./.well-known --exclude=./cgi-bin -czf "$BACKUPS/docroot-$stamp.tgz" .
-  ls -1t "$BACKUPS"/docroot-*.tgz 2>/dev/null | tail -n +6 | xargs -r rm -f --
+  tar -C "$DOCROOT" --exclude=./.well-known --exclude=./cgi-bin -czf "$BACKUPS/docroot-${stamp}-$$.tgz" .
+  ls -1t "$BACKUPS"/docroot-*.tgz 2>/dev/null | tail -n +6 | xargs -d '\n' -r rm -f --
 }
 
-validate() {
-  local sha="$1" dir="$RELEASES/$1"
-  [ -d "$dir" ] || die "release $sha not found on host"
+validate_dir() {
+  local dir="$1" sha="$2"
+  [ ! -L "$dir" ] && [ -d "$dir" ] || die "release $sha not found on host"
 
-  local req
-  for req in index.html .htaccess version.json program-directory.json; do
-    [ ! -L "$dir/$req" ] && [ -f "$dir/$req" ] && [ -s "$dir/$req" ] || die "release $sha missing $req"
-  done
+  python3 - "$dir" "$sha" <<'PY' || die "release $sha validation failed"
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import re
+import stat
+import sys
 
-  [ -d "$dir/assets" ] || die "release $sha missing assets/"
-  local f has_js=0
-  for f in "$dir"/assets/*.js; do
-    if [ ! -L "$f" ] && [ -f "$f" ] && [ -s "$f" ]; then
-      has_js=1
-      break
-    fi
-  done
-  [ "$has_js" -eq 1 ] || die "release $sha has no JS assets"
+root = Path(sys.argv[1])
+sha = sys.argv[2]
+asset_ref_re = re.compile(r"""/assets/[^"' >)]+""")
 
-  # Every /assets/* reference in index.html must exist in the release.
-  local refs ref
-  refs="$(grep -oE '/assets/[^"'"'"' >]+' "$dir/index.html" | sort -u || true)"
-  [ -n "$refs" ] || die "release $sha index.html references no /assets/ files"
-  for ref in $refs; do
-    [ ! -L "$dir$ref" ] && [ -f "$dir$ref" ] || die "index.html references missing $ref"
-  done
+if root.is_symlink() or not root.is_dir():
+    raise SystemExit("release directory is missing or a symlink")
 
-  # Preserve Vite's embedded meta CSP and .htaccess header-only frame-ancestors CSP.
-  grep -q 'http-equiv="Content-Security-Policy"' "$dir/index.html" || die "release $sha index.html missing embedded CSP meta tag"
-  grep -q 'Header always set Content-Security-Policy "frame-ancestors '\''none'\''"' "$dir/.htaccess" || die "release $sha .htaccess missing header-only frame-ancestors CSP"
+files = {}
+for path in sorted(root.rglob("*")):
+    rel = path.relative_to(root)
+    rel_posix = rel.as_posix()
+    mode = path.lstat().st_mode
+    if any(part.startswith(".") for part in rel.parts) and rel_posix != ".htaccess":
+        raise SystemExit(f"unexpected hidden entry in release: {rel_posix}")
+    if stat.S_ISREG(mode):
+        files[rel_posix] = path
+    elif not stat.S_ISDIR(mode):
+        raise SystemExit(f"non-regular entry in release (symlinks forbidden): {rel_posix}")
 
-  python3 - "$dir/version.json" "$sha" "$dir/program-directory.json" <<'PY' || die "release $sha metadata validation failed"
-import json, sys
+for req in ("index.html", ".htaccess", "version.json", "program-directory.json"):
+    if req not in files or files[req].stat().st_size == 0:
+        raise SystemExit(f"missing or empty required file: {req}")
 
-with open(sys.argv[1], encoding="utf-8") as fh:
-    v = json.load(fh)
+js_assets = [
+    p for p, path in files.items()
+    if p.startswith("assets/") and p.endswith(".js") and path.stat().st_size > 0
+]
+if not js_assets:
+    raise SystemExit("release has no non-empty JS assets in assets/")
+
+index_html = files["index.html"].read_text(encoding="utf-8")
+
+
+class CspMetaParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.csp_values = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "meta":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if attr_map.get("http-equiv", "").lower() == "content-security-policy":
+            self.csp_values.append(attr_map.get("content", ""))
+
+
+parser = CspMetaParser()
+parser.feed(index_html)
+if not any("default-src 'none'" in val for val in parser.csp_values):
+    raise SystemExit("index.html missing valid embedded Content-Security-Policy meta tag")
+
+raw_refs = sorted(set(asset_ref_re.findall(index_html)))
+if not raw_refs:
+    raise SystemExit("index.html references no /assets/ files")
+for ref in raw_refs:
+    clean = ref.split("?", 1)[0].split("#", 1)[0].lstrip("/")
+    parts = Path(clean).parts
+    if not clean or ".." in parts or "." in parts:
+        raise SystemExit(f"unsafe asset reference in index.html: {ref}")
+    if clean not in files:
+        raise SystemExit(f"index.html references missing asset: {ref}")
+
+htaccess_lines = [
+    line.strip()
+    for line in files[".htaccess"].read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.strip().startswith("#")
+]
+csp_headers = [
+    line for line in htaccess_lines
+    if line.startswith("Header ") and "Content-Security-Policy" in line
+]
+if csp_headers != ['Header always set Content-Security-Policy "frame-ancestors \'none\'"']:
+    raise SystemExit(f".htaccess must contain only header-only frame-ancestors CSP, found: {csp_headers}")
+if "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]" not in htaccess_lines:
+    raise SystemExit(".htaccess missing active case-insensitive backend 404 isolation rule")
+
+v = json.loads(files["version.json"].read_text(encoding="utf-8"))
 assert v.get("app") == "pick-your-ai-leaderboard", f"unexpected app {v.get('app')}"
-assert v.get("commit") == sys.argv[2], f"commit {v.get('commit')} != {sys.argv[2]}"
+assert v.get("commit") == sha, f"commit {v.get('commit')} != {sha}"
 for k in ("builtAt", "version"):
     assert isinstance(v.get(k), str) and v[k].strip(), f"missing {k}"
 
-with open(sys.argv[3], encoding="utf-8") as fh:
-    pd = json.load(fh)
+pd = json.loads(files["program-directory.json"].read_text(encoding="utf-8"))
 assert pd.get("schemaVersion") == "program-directory/v1", f"unexpected program-directory schema {pd.get('schemaVersion')}"
 assert isinstance(pd.get("programs"), list) and len(pd["programs"]) > 0, "empty programs list"
 PY
-  echo "release $sha valid"
+}
+
+validate() {
+  validate_dir "$RELEASES/$1" "$1"
+  echo "release $1 valid"
 }
 
 cmd="${1:-}"; shift || true
@@ -114,17 +175,29 @@ case "$cmd" in
     staging="$RELEASES/.incoming-$1"
     rm -rf "$staging"
     seed="$(cat "$STATE/current" 2>/dev/null || true)"
-    if [ -n "$seed" ] && [ -d "$RELEASES/$seed" ]; then cp -a "$RELEASES/$seed" "$staging"; else mkdir -p "$staging"; fi
+    if [ -n "$seed" ] && [ ! -L "$RELEASES/$seed" ] && [ -d "$RELEASES/$seed" ]; then
+      cp -a "$RELEASES/$seed" "$staging"
+    else
+      mkdir -p "$staging"
+    fi
     echo "$staging"
     ;;
   finalize)
     need_sha "${1:-}"
-    staging="$RELEASES/.incoming-$1"
-    [ -d "$staging" ] || die "nothing staged for $1"
-    rm -rf "${RELEASES:?}/$1"
-    mv "$staging" "$RELEASES/$1"
-    touch "$RELEASES/$1"
-    echo "finalized $1"
+    sha="$1"
+    staging="$RELEASES/.incoming-$sha"
+    [ ! -L "$staging" ] && [ -d "$staging" ] || die "nothing staged for $sha"
+    # Validate staging before replacing any retained release on disk.
+    validate_dir "$staging" "$sha"
+    old_backup="$RELEASES/.replacing-$sha-$$"
+    rm -rf "$old_backup"
+    if [ -e "$RELEASES/$sha" ]; then
+      mv "$RELEASES/$sha" "$old_backup"
+    fi
+    mv "$staging" "$RELEASES/$sha"
+    rm -rf "$old_backup"
+    touch "$RELEASES/$sha"
+    echo "finalized $sha"
     ;;
   validate)
     need_sha "${1:-}"; validate "$1"
@@ -137,37 +210,51 @@ case "$cmd" in
     for p in "${PRESERVE[@]}"; do [ -e "$DOCROOT/$p" ] && existed+=("$p"); done
     echo "$cur" >"$STATE/restore"
     backup_docroot
+    echo "$sha" >"$STATE/activating"
+    sync_into_docroot "$RELEASES/$sha"
     if [ "$cur" != "$sha" ]; then echo "$cur" >"$STATE/previous"; fi
     echo "$sha" >"$STATE/current"
-    sync_into_docroot "$RELEASES/$sha"
+    rm -f "$STATE/activating"
     for p in "${existed[@]}"; do [ -e "$DOCROOT/$p" ] || die "preserved path $p missing after activation"; done
     log "activated $sha (was: ${cur:-none})"
     ;;
   restore)
+    expected_failed="${1:-}"
+    if [ -n "$expected_failed" ]; then need_sha "$expected_failed"; fi
     target="$(cat "$STATE/restore" 2>/dev/null || true)"
     failed="$(cat "$STATE/current" 2>/dev/null || true)"
+    activating="$(cat "$STATE/activating" 2>/dev/null || true)"
+    if [ -n "$expected_failed" ] && [ "$activating" != "$expected_failed" ] && [ "$failed" != "$expected_failed" ]; then
+      log "skipped restore for $expected_failed (docroot was not modified; current=${failed:-none})"
+      exit 0
+    fi
     existed=()
     for p in "${PRESERVE[@]}"; do [ -e "$DOCROOT/$p" ] && existed+=("$p"); done
-    if [ -n "$target" ] && [ -d "$RELEASES/$target" ]; then
-      validate "$target" >/dev/null
-      sync_into_docroot "$RELEASES/$target"
-      echo "$target" >"$STATE/current"
-      for p in "${existed[@]}"; do [ -e "$DOCROOT/$p" ] || die "preserved path $p missing after restore"; done
-      log "restored $target (replacing ${failed:-none})"
-    else
-      empty="$RELEASES/.empty"
+    if [ -z "$target" ]; then
+      empty="$RELEASES/.empty-$$"
       rm -rf "$empty"; mkdir -m 755 "$empty"
       sync_into_docroot "$empty"
       rmdir "$empty"
       : >"$STATE/current"
+      rm -f "$STATE/activating"
       for p in "${existed[@]}"; do [ -e "$DOCROOT/$p" ] || die "preserved path $p missing after restore"; done
-      log "restored empty docroot (nothing was live before; replaced ${failed:-none})"
+      log "restored empty docroot (nothing was live before; replaced ${failed:-${activating:-none}})"
+    elif [ -L "$RELEASES/$target" ] || [ ! -d "$RELEASES/$target" ]; then
+      die "restore target $target missing from $RELEASES; refusing to wipe docroot"
+    else
+      validate "$target" >/dev/null
+      sync_into_docroot "$RELEASES/$target"
+      echo "$target" >"$STATE/current"
+      rm -f "$STATE/activating"
+      for p in "${existed[@]}"; do [ -e "$DOCROOT/$p" ] || die "preserved path $p missing after restore"; done
+      log "restored $target (replacing ${failed:-${activating:-none}})"
     fi
     ;;
   status)
     echo "current=$(cat "$STATE/current" 2>/dev/null || true)"
     echo "previous=$(cat "$STATE/previous" 2>/dev/null || true)"
     echo "restore=$(cat "$STATE/restore" 2>/dev/null || true)"
+    echo "activating=$(cat "$STATE/activating" 2>/dev/null || true)"
     echo "releases:"; ls -1t "$RELEASES" | grep -E '^[0-9a-f]{40}$' || true
     echo "docroot:"; ls -A "$DOCROOT"
     ;;
@@ -177,11 +264,15 @@ case "$cmd" in
     cur="$(cat "$STATE/current" 2>/dev/null || true)"
     prev="$(cat "$STATE/previous" 2>/dev/null || true)"
     rest="$(cat "$STATE/restore" 2>/dev/null || true)"
-    rm -rf "$RELEASES"/.incoming-*
+    act="$(cat "$STATE/activating" 2>/dev/null || true)"
+    # Only prune abandoned staging directories older than 60 minutes to avoid colliding with an active upload.
+    find "$RELEASES" -maxdepth 1 -name '.incoming-*' -mmin +60 -exec rm -rf -- {} +
     n=0
     for r in $(ls -1t "$RELEASES" | grep -E '^[0-9a-f]{40}$' || true); do
       n=$((n + 1))
-      if [ "$n" -le "$keep" ] || [ "$r" = "$cur" ] || [ "$r" = "$prev" ] || [ "$r" = "$rest" ]; then continue; fi
+      if [ "$n" -le "$keep" ] || [ "$r" = "$cur" ] || [ "$r" = "$prev" ] || [ "$r" = "$rest" ] || [ "$r" = "$act" ]; then
+        continue
+      fi
       rm -rf "${RELEASES:?}/$r"
       log "pruned $r"
     done

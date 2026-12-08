@@ -15,48 +15,52 @@ AddType application/manifest+json .webmanifest
   RewriteEngine On
   RewriteBase /
 
-  # cPanel/AutoSSL domain validation and cgi-bin are never redirected or rewritten.
-  RewriteRule ^(\.well-known|cgi-bin)(/|$) - [L]
-
-  # Block all other dotfiles (e.g. .htaccess, .git, .env) outright.
+  # Block all dotfiles (e.g. .htaccess, .git, .env, /.well-known/.env, /cgi-bin/.env)
+  # except non-dotfile paths under /.well-known/ (cPanel/AutoSSL HTTP-01 validation).
+  RewriteCond %{REQUEST_URI} !^/\.well-known/(?:[^/.][^/]*/)*[^/.][^/]*$
   RewriteRule (^|/)\. - [F,L]
 
+  # cPanel/AutoSSL domain validation and cgi-bin are never redirected or rewritten.
+  RewriteRule ^(\.well-known|cgi-bin)(/|$) - [NC,L]
+
   # Canonical host: www.leaderboard.pickyour.ai -> https://leaderboard.pickyour.ai (301).
-  RewriteCond %{HTTP_HOST} ^www\.leaderboard\.pickyour\.ai$ [NC]
-  RewriteRule ^ https://leaderboard.pickyour.ai%{REQUEST_URI} [R=301,L,NE]
+  RewriteCond %{HTTP_HOST} ^www\.leaderboard\.pickyour\.ai(?::\d+)?$ [NC]
+  RewriteRule ^(.*)$ https://leaderboard.pickyour.ai/$1 [R=301,L]
 
   # HTTPS only. Covers direct-to-origin plain HTTP while X-Forwarded-Proto prevents
-  # redirect loops behind Cloudflare.
+  # redirect loops behind Cloudflare; hardcodes canonical host to prevent Host reflection.
   RewriteCond %{HTTPS} !=on
   RewriteCond %{HTTP:X-Forwarded-Proto} !=https
-  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L,NE]
+  RewriteRule ^(.*)$ https://leaderboard.pickyour.ai/$1 [R=301,L]
 
   # Backend API, contributor controls, and signed webhook routes must never fall back to
   # index.html. Return 404 if a request hits GoDaddy directly bypassing Cloudflare edge routing.
-  RewriteRule ^(api|controls|webhooks)(/|$) - [R=404,L]
+  RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]
 
   # SPA fallback: serve index.html for client-side React routes (/leaderboards/*,
   # /contributors/*, /contributions/*, /activity, /methodology/*, /coverage, /corrections,
-  # /account, /admin, /live, /start, /programs/*) while returning real 404s for missing
-  # backend routes, hashed /assets/*, metadata JSON, and paths with file extensions.
-  RewriteCond %{REQUEST_URI} !^/(api|controls|webhooks)(/|$)
-  RewriteCond %{REQUEST_URI} !^/assets/
-  RewriteCond %{REQUEST_URI} !^/version\.json$
-  RewriteCond %{REQUEST_URI} !^/program-directory\.json$
+  # /account, /admin, /live, /start, /programs/*, /projects/*, /prototype) while returning
+  # real 404s for missing backend routes, hashed /assets/*, metadata JSON, and file extensions.
+  RewriteCond %{REQUEST_URI} !^/(api|controls|webhooks)(/|$) [NC]
+  RewriteCond %{REQUEST_URI} !^/assets/ [NC]
+  RewriteCond %{REQUEST_URI} !^/version\.json$ [NC]
+  RewriteCond %{REQUEST_URI} !^/program-directory\.json$ [NC]
   RewriteCond %{REQUEST_URI} !\.[A-Za-z0-9]{1,8}$
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteRule ^ index.html [L]
 </IfModule>
 
-# Cache policy: content-hashed /assets/* are immutable for 1 year; index.html,
-# version.json, program-directory.json, and SPA routes must always revalidate.
+# Cache policy: content-hashed /assets/* HTTP 200 responses are immutable for 1 year;
+# errors under /assets/*, index.html, version.json, program-directory.json, and SPA
+# routes must always revalidate.
 <IfModule mod_expires.c>
   ExpiresActive Off
 </IfModule>
 <IfModule mod_headers.c>
-  <If "%{REQUEST_URI} =~ m#^/assets/#">
-    Header always set Cache-Control "public, max-age=31536000, immutable"
+  <If "%{REQUEST_URI} =~ m#^/assets/#i">
+    Header always set Cache-Control "public, max-age=31536000, immutable" "expr=%{REQUEST_STATUS} == 200"
+    Header always set Cache-Control "no-cache, must-revalidate" "expr=%{REQUEST_STATUS} != 200"
   </If>
   <Else>
     Header always set Cache-Control "no-cache, must-revalidate"
@@ -69,10 +73,11 @@ AddType application/manifest+json .webmanifest
   Header always set Content-Security-Policy "frame-ancestors 'none'"
   Header always set X-Content-Type-Options "nosniff"
   Header always set Referrer-Policy "no-referrer"
-  Header always set Strict-Transport-Security "max-age=31536000"
+  Header always set Strict-Transport-Security "max-age=31536000" env=HTTPS
   Header always set Cross-Origin-Opener-Policy "same-origin"
   Header always set Cross-Origin-Resource-Policy "same-origin"
   Header unset X-Powered-By
+  Header always unset X-Powered-By
 </IfModule>
 
 <IfModule mod_deflate.c>

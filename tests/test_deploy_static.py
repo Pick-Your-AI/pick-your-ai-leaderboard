@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_WORKFLOW = ROOT / ".github/workflows/deploy-static.yml"
 PREPARE_WORKFLOW = ROOT / ".github/workflows/prepare-site.yml"
 VERIFY_PROVENANCE = ROOT / "scripts/deploy/verify-provenance.py"
+SETUP_SSH = ROOT / "scripts/deploy/setup-ssh.sh"
 HTACCESS = ROOT / "deploy/.htaccess"
 DEPLOYMENT_DOC = ROOT / "docs/DEPLOYMENT.md"
 PROGRAM_DIRECTORY = ROOT / "apps/web/public/program-directory.json"
@@ -86,6 +87,24 @@ def build_valid_artifact(base: Path) -> Path:
     return base
 
 
+def rebuild_provenance_hashes(base: Path) -> None:
+    public = base / "public"
+    provenance = json.loads((base / "build-provenance.json").read_text(encoding="utf-8"))
+    entries = []
+    for path in sorted(public.rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            entries.append(
+                {
+                    "path": path.relative_to(public).as_posix(),
+                    "bytes": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+            )
+    provenance["files"] = entries
+    (base / "build-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+
+
 def run_verify(artifact_dir: Path, repo: str = REPO, sha: str = SHA, run_id: str = PREPARE_RUN_ID):
     return subprocess.run(
         [
@@ -120,26 +139,36 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
         for action in actions:
             self.assertRegex(action, r"^actions/(checkout|download-artifact)@[a-f0-9]{40}$")
 
+        # Never interpolate step outputs directly inside bash run blocks (must pass via env:).
+        self.assertNotIn('echo "- Artifact: \\`${{', text)
+        self.assertNotIn('echo "- Activate: ${{', text)
+
         for expected in (
+            "github.actor == github.triggering_actor",
             "vars.DEPLOY_DISPATCHERS",
             "leaderboard-production-static",
             "scripts/deploy/verify-provenance.py",
             "scripts/deploy/setup-ssh.sh",
             "scripts/deploy/remote-release.sh",
             "scripts/deploy/verify-live.sh",
-            "restore < scripts/deploy/remote-release.sh",
+            "--no-links",
+            'restore "$SOURCE_SHA" < scripts/deploy/remote-release.sh',
+            'restore "$TARGET" < scripts/deploy/remote-release.sh',
             "prune 5 < scripts/deploy/remote-release.sh",
-            "rm -f ~/.ssh/pyai_leaderboard_key",
+            "rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config",
             "rollback-static:",
         ):
             self.assertIn(expected, text)
 
     def test_prepare_site_seals_htaccess_and_version_json_explicitly(self):
         text = PREPARE_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/runtime-ci.yml'", text)
+        self.assertIn("npm install --global --ignore-scripts npm@12.2.0", text)
         self.assertIn('rel_posix != ".htaccess"', text)
         self.assertIn("deploy/.htaccess", text)
         self.assertIn('"version.json"', text)
         self.assertIn('"program-directory.json"', text)
+        self.assertIn("scripts/deploy/verify-provenance.py", text)
         self.assertIn("include-hidden-files: true", text)
         actions = re.findall(r"uses:\s+([^\s]+)", text)
         self.assertEqual(len(actions), 3)
@@ -156,6 +185,25 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
         self.assertIn('DOCROOT="${PYAI_DOCROOT:-$HOME/public_html/leaderboard.pickyour.ai}"', remote_text)
         self.assertIn('RELEASES="$HOME/leaderboard-releases"', remote_text)
         self.assertIn('[[ "$DOCROOT" == "$HOME/public_html/leaderboard.pickyour.ai" ]]', remote_text)
+        self.assertIn("--no-links", remote_text)
+
+    def test_setup_ssh_rejects_directive_injection_in_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad_env in (
+                {"HOST": "107.180.118.46\nProxyCommand id", "PORT": "22", "USER_NAME": "alice"},
+                {"HOST": "107.180.118.46", "PORT": "99999", "USER_NAME": "alice"},
+                {"HOST": "107.180.118.46", "PORT": "22", "USER_NAME": "alice bob"},
+            ):
+                env = {
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": tmp,
+                    "SSH_KEY": "synthetic-key",
+                    "KNOWN_HOSTS": "107.180.118.46 ssh-ed25519 AAAA",
+                    **bad_env,
+                }
+                result = subprocess.run(["bash", str(SETUP_SSH)], env=env, capture_output=True, text=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("setup-ssh: invalid", result.stderr)
 
     def test_deployment_doc_covers_cpanel_setup_and_isolation(self):
         text = DEPLOYMENT_DOC.read_text(encoding="utf-8")
@@ -170,6 +218,8 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
             "~/leaderboard-releases",
             "~/public_html/pickyour.ai",
             "~/public_html/voicedemo.pickyour.ai",
+            "Repository variable",
+            "48 KiB",
         ):
             self.assertIn(expected, text)
 
@@ -215,6 +265,53 @@ class VerifyProvenanceTests(unittest.TestCase):
             result = run_verify(artifact)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("non-regular entry", result.stderr)
+
+    def test_rejects_boolean_schema_version_or_wrong_workflow_ref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            prov_path = artifact / "build-provenance.json"
+            prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            prov["schema_version"] = True
+            prov_path.write_text(json.dumps(prov), encoding="utf-8")
+            result = run_verify(artifact)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("schema_version", result.stderr)
+
+            prov["schema_version"] = 1
+            prov["preparation"]["workflow_ref"] = f"{REPO}/.github/workflows/other.yml@refs/heads/main"
+            prov_path.write_text(json.dumps(prov), encoding="utf-8")
+            result2 = run_verify(artifact)
+            self.assertNotEqual(result2.returncode, 0)
+            self.assertIn("workflow_ref", result2.stderr)
+
+    def test_rejects_commented_or_conflicting_htaccess_csp_and_empty_meta_csp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            ht = artifact / "public" / ".htaccess"
+            ht.write_text(
+                ht.read_text(encoding="utf-8").replace(
+                    'Header always set Content-Security-Policy "frame-ancestors \'none\'"',
+                    '# Header always set Content-Security-Policy "frame-ancestors \'none\'"',
+                ),
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            result = run_verify(artifact)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("header-only frame-ancestors CSP", result.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            idx = artifact / "public" / "index.html"
+            idx.write_text(
+                '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="">'
+                '<script src="/assets/index-abc12345.js"></script></head><body></body></html>\n',
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            result = run_verify(artifact)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Content-Security-Policy meta tag", result.stderr)
 
     def test_rejects_wrong_sha_repo_or_run_id(self):
         with tempfile.TemporaryDirectory() as tmp:

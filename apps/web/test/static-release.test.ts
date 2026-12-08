@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,31 +78,39 @@ test("deploy/.htaccess preserves embedded meta CSP and enforces static origin ru
     "Options -Indexes -MultiViews",
     "DirectoryIndex index.html",
     "AddDefaultCharset utf-8",
-    "RewriteRule ^(\\.well-known|cgi-bin)(/|$) - [L]",
+    "RewriteCond %{REQUEST_URI} !^/\\.well-known/(?:[^/.][^/]*/)*[^/.][^/]*$",
     "RewriteRule (^|/)\\. - [F,L]",
-    "RewriteCond %{HTTP_HOST} ^www\\.leaderboard\\.pickyour\\.ai$ [NC]",
-    "RewriteRule ^ https://leaderboard.pickyour.ai%{REQUEST_URI} [R=301,L,NE]",
+    "RewriteRule ^(\\.well-known|cgi-bin)(/|$) - [NC,L]",
+    "RewriteCond %{HTTP_HOST} ^www\\.leaderboard\\.pickyour\\.ai(?::\\d+)?$ [NC]",
+    "RewriteRule ^(.*)$ https://leaderboard.pickyour.ai/$1 [R=301,L]",
     "RewriteCond %{HTTPS} !=on",
     "RewriteCond %{HTTP:X-Forwarded-Proto} !=https",
-    "RewriteRule ^(api|controls|webhooks)(/|$) - [R=404,L]",
-    "RewriteCond %{REQUEST_URI} !^/(api|controls|webhooks)(/|$)",
-    "RewriteCond %{REQUEST_URI} !^/assets/",
-    "RewriteCond %{REQUEST_URI} !^/version\\.json$",
-    "RewriteCond %{REQUEST_URI} !^/program-directory\\.json$",
+    "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]",
+    "RewriteCond %{REQUEST_URI} !^/(api|controls|webhooks)(/|$) [NC]",
+    "RewriteCond %{REQUEST_URI} !^/assets/ [NC]",
+    "RewriteCond %{REQUEST_URI} !^/version\\.json$ [NC]",
+    "RewriteCond %{REQUEST_URI} !^/program-directory\\.json$ [NC]",
     "RewriteCond %{REQUEST_URI} !\\.[A-Za-z0-9]{1,8}$",
     "RewriteRule ^ index.html [L]",
-    'Header always set Cache-Control "public, max-age=31536000, immutable"',
+    'Header always set Cache-Control "public, max-age=31536000, immutable" "expr=%{REQUEST_STATUS} == 200"',
+    'Header always set Cache-Control "no-cache, must-revalidate" "expr=%{REQUEST_STATUS} != 200"',
     'Header always set Cache-Control "no-cache, must-revalidate"',
     `Header always set Content-Security-Policy "${documentHeaders["Content-Security-Policy"]}"`,
     `Header always set X-Content-Type-Options "${documentHeaders["X-Content-Type-Options"]}"`,
     `Header always set Referrer-Policy "${documentHeaders["Referrer-Policy"]}"`,
-    'Header always set Strict-Transport-Security "max-age=31536000"',
+    'Header always set Strict-Transport-Security "max-age=31536000" env=HTTPS',
     'Header always set Cross-Origin-Opener-Policy "same-origin"',
     'Header always set Cross-Origin-Resource-Policy "same-origin"',
     "Header unset X-Powered-By",
+    "Header always unset X-Powered-By",
   ]) {
     assert.ok(htaccess.includes(required), `deploy/.htaccess missing expected directive: ${required}`);
   }
+  assert.doesNotMatch(
+    htaccess,
+    /RewriteRule[^\n]*%\{HTTP_HOST\}/,
+    "deploy/.htaccess must not reflect untrusted HTTP_HOST in redirect targets",
+  );
   // Never emit a conflicting full CSP header that could override connect-src from Vite's meta tag.
   const cspHeaders = htaccess
     .split("\n")
@@ -113,6 +121,10 @@ test("deploy/.htaccess preserves embedded meta CSP and enforces static origin ru
 
 test("production build emits .htaccess, version.json, and program-directory.json alongside index.html", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pyai-static-release-build-"));
+  const savedPyaiSha = process.env.PYAI_COMMIT_SHA;
+  const savedSourceSha = process.env.SOURCE_SHA;
+  delete process.env.PYAI_COMMIT_SHA;
+  delete process.env.SOURCE_SHA;
   try {
     const built = await buildConfiguredApp(directory, "/api/v1");
     const expectedHtaccess = await readFile(htaccessSource, "utf8");
@@ -137,6 +149,8 @@ test("production build emits .htaccess, version.json, and program-directory.json
     assert.equal(programDirectory.schemaVersion, "program-directory/v1");
     assert.ok(programDirectory.programs.length > 0);
   } finally {
+    if (savedPyaiSha !== undefined) process.env.PYAI_COMMIT_SHA = savedPyaiSha;
+    if (savedSourceSha !== undefined) process.env.SOURCE_SHA = savedSourceSha;
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -160,6 +174,8 @@ test("remote-release.sh enforces isolation rails and runs prepare/finalize/valid
   const sha1 = "1111111111111111111111111111111111111111";
   const sha2 = "2222222222222222222222222222222222222222";
   const shaBad = "3333333333333333333333333333333333333333";
+  const shaSymlink = "4444444444444444444444444444444444444444";
+  const sha3 = "5555555555555555555555555555555555555555";
 
   try {
     const htaccessContent = await readFile(htaccessSource, "utf8");
@@ -168,20 +184,22 @@ test("remote-release.sh enforces isolation rails and runs prepare/finalize/valid
       "utf8",
     );
 
-    // 1. Refuse when docroot does not exist yet.
-    await assert.rejects(runRemoteRelease(mockHome, ["status"]), /docroot .* does not exist/);
+    // 1. Refuse when docroot does not exist yet or is a symlink to a sibling docroot.
+    await assert.rejects(runRemoteRelease(mockHome, ["status"]), /public_html|does not exist/);
+    for (const sibling of [siblingWebsiteDocroot, siblingVoiceDocroot, siblingWebsiteReleases, siblingVoiceReleases]) {
+      await mkdir(sibling, { recursive: true });
+      await writeFile(join(sibling, "sentinel.txt"), `untouched:${sibling}\n`, "utf8");
+    }
+    await symlink(siblingWebsiteDocroot, docroot);
+    await assert.rejects(runRemoteRelease(mockHome, ["status"]), /does not exist or is a symlink/);
+    await rm(docroot);
 
-    // 2. Create leaderboard docroot + preserved AutoSSL/cgi-bin + sibling sites.
+    // 2. Create real leaderboard docroot + preserved AutoSSL/cgi-bin.
     await mkdir(join(docroot, ".well-known", "acme-challenge"), { recursive: true });
     await mkdir(join(docroot, "cgi-bin"), { recursive: true });
     await writeFile(join(docroot, ".well-known", "acme-challenge", "token.txt"), "autossl-ok\n", "utf8");
     await writeFile(join(docroot, "cgi-bin", "keep.txt"), "cgi-ok\n", "utf8");
     await chmod(docroot, 0o755);
-
-    for (const sibling of [siblingWebsiteDocroot, siblingVoiceDocroot, siblingWebsiteReleases, siblingVoiceReleases]) {
-      await mkdir(sibling, { recursive: true });
-      await writeFile(join(sibling, "sentinel.txt"), `untouched:${sibling}\n`, "utf8");
-    }
 
     // 3. Hard-rail rejects any attempt to point PYAI_DOCROOT at sibling sites or arbitrary paths.
     for (const forbidden of [siblingWebsiteDocroot, siblingVoiceDocroot, join(mockHome, "public_html")]) {
@@ -206,16 +224,16 @@ test("remote-release.sh enforces isolation rails and runs prepare/finalize/valid
     assert.equal((await stat(docroot)).mode & 0o777, 0o755);
 
     // 5. Restore after first-ever activation returns docroot to pre-deploy state while keeping preserved dirs.
-    await runRemoteRelease(mockHome, ["restore"]);
+    await runRemoteRelease(mockHome, ["restore", sha1]);
     await assert.rejects(stat(join(docroot, "index.html")), { code: "ENOENT" });
     assert.equal(await readFile(join(docroot, ".well-known", "acme-challenge", "token.txt"), "utf8"), "autossl-ok\n");
     assert.equal(await readFile(join(docroot, "cgi-bin", "keep.txt"), "utf8"), "cgi-ok\n");
 
-    // Re-activate v1, then deploy v2 and verify restore reverts cleanly back to v1.
+    // Re-activate v1; verify prepare seeds from current release (sha1), then deploy v2 and restore back to v1.
     await runRemoteRelease(mockHome, ["activate", sha1]);
     const prep2 = await runRemoteRelease(mockHome, ["prepare", sha2]);
     const staging2 = prep2.stdout.trim();
-    // Clear seeded v1 assets before copying fresh v2 bundle (mirroring rsync --delete).
+    assert.ok((await stat(join(staging2, "assets", "index-v1.js"))).isFile(), "prepare must seed from current release");
     await rm(staging2, { recursive: true, force: true });
     await seedMockRelease(staging2, sha2, "v2", htaccessContent, programDirectoryContent);
 
@@ -226,60 +244,69 @@ test("remote-release.sh enforces isolation rails and runs prepare/finalize/valid
     await assert.rejects(stat(join(docroot, "assets", "index-v1.js")), { code: "ENOENT" });
     assert.ok((await stat(join(docroot, "assets", "index-v2.js"))).isFile());
 
+    // Pre-flight restore guard (C1): if an unactivated SHA fails pre-flight, `restore <shaBad>` must NOT downgrade sha2!
+    await runRemoteRelease(mockHome, ["restore", shaBad]);
+    assert.match(await readFile(join(docroot, "index.html"), "utf8"), />v2</);
+
     const status2 = await runRemoteRelease(mockHome, ["status"]);
     assert.match(status2.stdout, new RegExp(`current=${sha2}`));
     assert.match(status2.stdout, new RegExp(`previous=${sha1}`));
 
-    await runRemoteRelease(mockHome, ["restore"]);
+    await runRemoteRelease(mockHome, ["restore", sha2]);
     assert.match(await readFile(join(docroot, "index.html"), "utf8"), />v1</);
     assert.ok((await stat(join(docroot, "assets", "index-v1.js"))).isFile());
     await assert.rejects(stat(join(docroot, "assets", "index-v2.js")), { code: "ENOENT" });
     assert.equal(await readFile(join(docroot, ".well-known", "acme-challenge", "token.txt"), "utf8"), "autossl-ok\n");
     assert.equal(await readFile(join(docroot, "cgi-bin", "keep.txt"), "utf8"), "cgi-ok\n");
 
-    // 6. Invalid releases fail validation and cannot activate (mismatched SHA, missing .htaccess,
-    // missing program-directory.json, missing referenced asset).
+    // 6. Finalize rejects invalid staging (mismatched SHA, symlinks, missing .htaccess) without destroying good releases.
     const prepBad = await runRemoteRelease(mockHome, ["prepare", shaBad]);
     const stagingBad = prepBad.stdout.trim();
     await rm(stagingBad, { recursive: true, force: true });
     await cp(join(mockHome, "leaderboard-releases", sha1), stagingBad, { recursive: true });
-    await runRemoteRelease(mockHome, ["finalize", shaBad]);
-    await assert.rejects(runRemoteRelease(mockHome, ["validate", shaBad]), /metadata validation failed/);
-    await assert.rejects(runRemoteRelease(mockHome, ["activate", shaBad]), /metadata validation failed/);
+    await assert.rejects(runRemoteRelease(mockHome, ["finalize", shaBad]), /validation failed/);
+    await assert.rejects(stat(join(mockHome, "leaderboard-releases", shaBad)), { code: "ENOENT" });
 
-    const shaMissingHt = "4444444444444444444444444444444444444444";
-    const prepMissingHt = await runRemoteRelease(mockHome, ["prepare", shaMissingHt]);
-    const stagingMissingHt = prepMissingHt.stdout.trim();
-    await rm(stagingMissingHt, { recursive: true, force: true });
-    await seedMockRelease(stagingMissingHt, shaMissingHt, "v4", htaccessContent, programDirectoryContent);
-    await rm(join(stagingMissingHt, ".htaccess"));
-    await runRemoteRelease(mockHome, ["finalize", shaMissingHt]);
-    await assert.rejects(runRemoteRelease(mockHome, ["validate", shaMissingHt]), /missing \.htaccess/);
+    // Symlink injection inside release assets must be rejected before finalize.
+    const prepSym = await runRemoteRelease(mockHome, ["prepare", shaSymlink]);
+    const stagingSym = prepSym.stdout.trim();
+    await rm(stagingSym, { recursive: true, force: true });
+    await seedMockRelease(stagingSym, shaSymlink, "vsym", htaccessContent, programDirectoryContent);
+    await symlink(join(siblingWebsiteDocroot, "sentinel.txt"), join(stagingSym, "assets", "leak.txt"));
+    await assert.rejects(runRemoteRelease(mockHome, ["finalize", shaSymlink]), /validation failed/);
+    await rm(stagingSym, { recursive: true, force: true });
+    await rm(stagingBad, { recursive: true, force: true });
 
-    // 7. Activate sha2 -> sha3, then prune 1: keeps current (sha3) and previous/restore (sha2),
-    // and removes older unreferenced releases plus stale .incoming-* directories.
-    const sha3 = "5555555555555555555555555555555555555555";
+    // Missing restore target dir must refuse to wipe live docroot (C1).
+    await runRemoteRelease(mockHome, ["activate", sha2]);
+    await writeFile(join(mockHome, "leaderboard-releases", ".state", "restore"), `${shaBad}\n`, "utf8");
+    await assert.rejects(runRemoteRelease(mockHome, ["restore", sha2]), /refusing to wipe docroot/);
+    assert.match(await readFile(join(docroot, "index.html"), "utf8"), />v2</);
+
+    // 7. Activate sha3, then prune 1: keeps current (sha3) and previous/restore (sha2),
+    // removes older unreferenced sha1 and old abandoned .incoming-stale (>60m), preserves fresh .incoming-active.
     const prep3 = await runRemoteRelease(mockHome, ["prepare", sha3]);
     const staging3 = prep3.stdout.trim();
     await rm(staging3, { recursive: true, force: true });
     await seedMockRelease(staging3, sha3, "v3", htaccessContent, programDirectoryContent);
     await runRemoteRelease(mockHome, ["finalize", sha3]);
-    await runRemoteRelease(mockHome, ["activate", sha2]);
     await runRemoteRelease(mockHome, ["activate", sha3]);
-    await mkdir(join(mockHome, "leaderboard-releases", ".incoming-stale"), { recursive: true });
+
+    const staleIncoming = join(mockHome, "leaderboard-releases", ".incoming-stale");
+    const activeIncoming = join(mockHome, "leaderboard-releases", ".incoming-active");
+    await mkdir(staleIncoming, { recursive: true });
+    await mkdir(activeIncoming, { recursive: true });
 
     const nowSec = Math.floor(Date.now() / 1000);
-    await utimes(join(mockHome, "leaderboard-releases", shaBad), nowSec - 40, nowSec - 40);
-    await utimes(join(mockHome, "leaderboard-releases", shaMissingHt), nowSec - 30, nowSec - 30);
+    await utimes(staleIncoming, nowSec - 7200, nowSec - 7200);
     await utimes(join(mockHome, "leaderboard-releases", sha1), nowSec - 20, nowSec - 20);
     await utimes(join(mockHome, "leaderboard-releases", sha2), nowSec - 10, nowSec - 10);
     await utimes(join(mockHome, "leaderboard-releases", sha3), nowSec, nowSec);
 
     await runRemoteRelease(mockHome, ["prune", "1"]);
-    await assert.rejects(stat(join(mockHome, "leaderboard-releases", shaBad)), { code: "ENOENT" });
-    await assert.rejects(stat(join(mockHome, "leaderboard-releases", shaMissingHt)), { code: "ENOENT" });
     await assert.rejects(stat(join(mockHome, "leaderboard-releases", sha1)), { code: "ENOENT" });
-    await assert.rejects(stat(join(mockHome, "leaderboard-releases", ".incoming-stale")), { code: "ENOENT" });
+    await assert.rejects(stat(staleIncoming), { code: "ENOENT" });
+    assert.ok((await stat(activeIncoming)).isDirectory(), "prune must preserve fresh in-flight staging dir");
     assert.ok((await stat(join(mockHome, "leaderboard-releases", sha2))).isDirectory());
     assert.ok((await stat(join(mockHome, "leaderboard-releases", sha3))).isDirectory());
 
