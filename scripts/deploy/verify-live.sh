@@ -87,7 +87,13 @@ for i in $(seq 1 "$ATTEMPTS"); do
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     v = json.load(fh)
-if v.get("app") == "pick-your-ai-leaderboard":
+if (
+    isinstance(v, dict)
+    and v.get("app") == "pick-your-ai-leaderboard"
+    and isinstance(v.get("apiBase"), str) and v["apiBase"].strip()
+    and type(v.get("controlsEnabled")) is bool
+    and type(v.get("indexingAllowed")) is bool
+):
     print(v.get("commit", ""))
 PY
 )"
@@ -133,6 +139,34 @@ fi
 
 [ -s "$TMPDIR_VERIFY/index.html" ] && grep -q 'id="root"' "$TMPDIR_VERIFY/index.html" && ok "index.html has #root" || bad "index.html has no #root"
 [ -s "$TMPDIR_VERIFY/index.html" ] && grep -q 'http-equiv="Content-Security-Policy"' "$TMPDIR_VERIFY/index.html" && ok "index.html preserves embedded meta CSP" || bad "index.html missing embedded meta CSP"
+if [ -s "$TMPDIR_VERIFY/index.html" ] && [ -s "$TMPDIR_VERIFY/version.json" ] && python3 - "$TMPDIR_VERIFY/index.html" "$TMPDIR_VERIFY/version.json" <<'PY' >/dev/null 2>&1
+from html.parser import HTMLParser
+import json, sys
+
+class RobotsParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.robots = []
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "meta":
+            return
+        m = {k.lower(): (v or "") for k, v in attrs}
+        if m.get("name", "").lower() == "robots":
+            self.robots.append(m.get("content", ""))
+
+with open(sys.argv[2], encoding="utf-8") as fh:
+    v = json.load(fh)
+p = RobotsParser()
+with open(sys.argv[1], encoding="utf-8") as fh:
+    p.feed(fh.read())
+has_noindex = any("noindex" in [t.strip().lower() for t in val.split(",")] for val in p.robots)
+assert has_noindex is (not v["indexingAllowed"])
+PY
+then
+  ok "index.html robots meta matches version.json indexingAllowed"
+else
+  bad "index.html robots meta disagrees with version.json indexingAllowed"
+fi
 
 # 3. Every asset referenced by index.html loads with 200 and immutable caching.
 assets=""

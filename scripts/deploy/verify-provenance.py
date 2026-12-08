@@ -20,10 +20,11 @@ EXPECTED_CSP_HEADER = 'Header always set Content-Security-Policy "frame-ancestor
 EXPECTED_BACKEND_404_RULE = "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]"
 
 
-class CspMetaParser(HTMLParser):
+class DocumentMetaParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.csp_values: list[str] = []
+        self.robots_values: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() != "meta":
@@ -31,6 +32,8 @@ class CspMetaParser(HTMLParser):
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         if attr_map.get("http-equiv", "").lower() == "content-security-policy":
             self.csp_values.append(attr_map.get("content", ""))
+        if attr_map.get("name", "").lower() == "robots":
+            self.robots_values.append(attr_map.get("content", ""))
 
 
 def fail(message: str) -> None:
@@ -183,9 +186,9 @@ def verify_artifact(
         fail("artifact public/assets/ contains no non-empty JS assets")
 
     index_html = read_utf8(actual_files["index.html"], "public/index.html")
-    parser = CspMetaParser()
+    parser = DocumentMetaParser()
     parser.feed(index_html)
-    if not any("default-src 'none'" in val for val in parser.csp_values):
+    if not any("default-src 'none'" in val and "connect-src 'self'" in val for val in parser.csp_values):
         fail("public/index.html is missing valid Vite embedded Content-Security-Policy meta tag")
 
     asset_refs = sorted(set(ASSET_REF.findall(index_html)))
@@ -223,9 +226,21 @@ def verify_artifact(
         fail(f"public/version.json unexpected app: {version.get('app')!r}")
     if version.get("commit") != expected_sha:
         fail(f"public/version.json commit mismatch: {version.get('commit')!r} != {expected_sha!r}")
-    for key in ("builtAt", "version"):
+    for key in ("builtAt", "version", "apiBase"):
         if not isinstance(version.get(key), str) or not version[key].strip():
             fail(f"public/version.json missing {key}")
+    for key in ("controlsEnabled", "indexingAllowed"):
+        if type(version.get(key)) is not bool:
+            fail(f"public/version.json {key} must be a boolean")
+
+    has_noindex = any(
+        "noindex" in [token.strip().lower() for token in val.split(",")]
+        for val in parser.robots_values
+    )
+    if version["indexingAllowed"] and has_noindex:
+        fail("public/index.html contains robots noindex despite version.json indexingAllowed=true")
+    if not version["indexingAllowed"] and not has_noindex:
+        fail("public/index.html missing robots noindex while version.json indexingAllowed=false")
 
     try:
         program_dir = json.loads(read_utf8(actual_files["program-directory.json"], "public/program-directory.json"))

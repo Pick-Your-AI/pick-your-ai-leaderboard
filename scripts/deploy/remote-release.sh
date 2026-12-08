@@ -108,10 +108,11 @@ if not js_assets:
 index_html = files["index.html"].read_text(encoding="utf-8")
 
 
-class CspMetaParser(HTMLParser):
+class DocumentMetaParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.csp_values = []
+        self.robots_values = []
 
     def handle_starttag(self, tag, attrs):
         if tag.lower() != "meta":
@@ -119,11 +120,13 @@ class CspMetaParser(HTMLParser):
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         if attr_map.get("http-equiv", "").lower() == "content-security-policy":
             self.csp_values.append(attr_map.get("content", ""))
+        if attr_map.get("name", "").lower() == "robots":
+            self.robots_values.append(attr_map.get("content", ""))
 
 
-parser = CspMetaParser()
+parser = DocumentMetaParser()
 parser.feed(index_html)
-if not any("default-src 'none'" in val for val in parser.csp_values):
+if not any("default-src 'none'" in val and "connect-src 'self'" in val for val in parser.csp_values):
     raise SystemExit("index.html missing valid embedded Content-Security-Policy meta tag")
 
 raw_refs = sorted(set(asset_ref_re.findall(index_html)))
@@ -154,8 +157,19 @@ if "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]" not in htaccess_li
 v = json.loads(files["version.json"].read_text(encoding="utf-8"))
 assert v.get("app") == "pick-your-ai-leaderboard", f"unexpected app {v.get('app')}"
 assert v.get("commit") == sha, f"commit {v.get('commit')} != {sha}"
-for k in ("builtAt", "version"):
+for k in ("builtAt", "version", "apiBase"):
     assert isinstance(v.get(k), str) and v[k].strip(), f"missing {k}"
+for k in ("controlsEnabled", "indexingAllowed"):
+    assert type(v.get(k)) is bool, f"{k} must be boolean"
+
+has_noindex = any(
+    "noindex" in [token.strip().lower() for token in val.split(",")]
+    for val in parser.robots_values
+)
+if v["indexingAllowed"]:
+    assert not has_noindex, "index.html has robots noindex while indexingAllowed=true"
+else:
+    assert has_noindex, "index.html missing robots noindex while indexingAllowed=false"
 
 pd = json.loads(files["program-directory.json"].read_text(encoding="utf-8"))
 assert pd.get("schemaVersion") == "program-directory/v1", f"unexpected program-directory schema {pd.get('schemaVersion')}"

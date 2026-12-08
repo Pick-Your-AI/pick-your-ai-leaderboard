@@ -1,13 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { documentHeaders } from "../security-policy.ts";
-import { buildConfiguredApp } from "./securityBuild.ts";
+import { buildConfiguredApp, webRoot } from "./securityBuild.ts";
 
 const execute = promisify(execFile);
 const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -44,6 +57,7 @@ async function seedMockRelease(
 <html lang="en">
   <head>
     <meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;self&#39;; connect-src &#39;self&#39;">
+    <meta name="robots" content="noindex" />
     <script type="module" crossorigin src="/assets/${assetName}"></script>
     <link rel="stylesheet" crossorigin href="/assets/${cssName}">
   </head>
@@ -64,6 +78,9 @@ async function seedMockRelease(
         commit: sha,
         builtAt: "2026-12-08T19:00:00.000Z",
         version: "0.1.0",
+        apiBase: "/api/v1",
+        controlsEnabled: true,
+        indexingAllowed: false,
       },
       null,
       2,
@@ -119,7 +136,41 @@ test("deploy/.htaccess preserves embedded meta CSP and enforces static origin ru
   assert.deepEqual(cspHeaders, ["Header always set Content-Security-Policy \"frame-ancestors 'none'\""]);
 });
 
-test("production build emits .htaccess, version.json, and program-directory.json alongside index.html", async () => {
+async function buildWithProcessEnv(directory: string, extraEnv: Record<string, string | undefined>) {
+  const envDir = join(directory, "empty-env");
+  const outDir = join(directory, "dist");
+  await mkdir(envDir, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("VITE_") || key === "PYAI_COMMIT_SHA" || key === "SOURCE_SHA") delete env[key];
+  }
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (value !== undefined) env[key] = value;
+  }
+  const script = `
+import { build } from "vite";
+const [envDir, outDir] = process.argv.slice(1);
+await build({ envDir, mode: "production", logLevel: "error", build: { outDir, emptyOutDir: true } });
+`;
+  await execute(process.execPath, ["--input-type=module", "--eval", script, envDir, outDir], {
+    cwd: webRoot,
+    env,
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
+  });
+  const html = await readFile(join(outDir, "index.html"), "utf8");
+  const assets = join(outDir, "assets");
+  const javascript = (
+    await Promise.all(
+      (await readdir(assets))
+        .filter((name) => name.endsWith(".js"))
+        .map((name) => readFile(join(assets, name), "utf8")),
+    )
+  ).join("\n");
+  return { outDir, html, javascript };
+}
+
+test("production build emits .htaccess, version.json, robots gate, and live /api/v1 + /controls defaults", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pyai-static-release-build-"));
   const savedPyaiSha = process.env.PYAI_COMMIT_SHA;
   const savedSourceSha = process.env.SOURCE_SHA;
@@ -130,17 +181,29 @@ test("production build emits .htaccess, version.json, and program-directory.json
     const expectedHtaccess = await readFile(htaccessSource, "utf8");
     const builtHtaccess = await readFile(join(built.outDir, ".htaccess"), "utf8");
     assert.equal(builtHtaccess, expectedHtaccess);
+    assert.match(built.html, /<meta name="robots" content="noindex" \/>/);
+    assert.ok(built.html.includes("connect-src &#39;self&#39;;"));
+    assert.ok(
+      built.javascript.includes("/controls"),
+      "default production build must wire VITE_PUBLIC_CONTROLS_BASE=/controls",
+    );
 
     const version = JSON.parse(await readFile(join(built.outDir, "version.json"), "utf8")) as {
       app: string;
       commit: string;
       builtAt: string;
       version: string;
+      apiBase: string;
+      controlsEnabled: boolean;
+      indexingAllowed: boolean;
     };
     assert.equal(version.app, "pick-your-ai-leaderboard");
     assert.match(version.commit, /^[0-9a-f]{40}$/);
     assert.ok(!Number.isNaN(Date.parse(version.builtAt)), "builtAt must be a valid ISO timestamp");
     assert.ok(version.version.length > 0);
+    assert.equal(version.apiBase, "/api/v1");
+    assert.equal(version.controlsEnabled, true);
+    assert.equal(version.indexingAllowed, false);
 
     const programDirectory = JSON.parse(await readFile(join(built.outDir, "program-directory.json"), "utf8")) as {
       schemaVersion: string;
@@ -152,6 +215,46 @@ test("production build emits .htaccess, version.json, and program-directory.json
     if (savedPyaiSha !== undefined) process.env.PYAI_COMMIT_SHA = savedPyaiSha;
     if (savedSourceSha !== undefined) process.env.SOURCE_SHA = savedSourceSha;
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("VITE_ALLOW_INDEXING=1 omits robots noindex while preserving CSP and version.json contract", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pyai-indexing-build-"));
+  try {
+    const built = await buildWithProcessEnv(directory, {
+      VITE_PUBLIC_API_BASE: "/api/v1",
+      VITE_PUBLIC_CONTROLS_BASE: "/controls",
+      VITE_ALLOW_INDEXING: "1",
+    });
+    assert.doesNotMatch(built.html, /name="robots"/i);
+    assert.ok(built.html.includes('http-equiv="Content-Security-Policy"'));
+    assert.ok(built.html.includes("connect-src &#39;self&#39;;"));
+    const version = JSON.parse(await readFile(join(built.outDir, "version.json"), "utf8")) as {
+      apiBase: string;
+      controlsEnabled: boolean;
+      indexingAllowed: boolean;
+    };
+    assert.equal(version.apiBase, "/api/v1");
+    assert.equal(version.controlsEnabled, true);
+    assert.equal(version.indexingAllowed, true);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("production build rejects VITE_UI_MODE=prototype, invalid VITE_ALLOW_INDEXING, and unknown VITE_* keys", async () => {
+  for (const [label, extraEnv, pattern] of [
+    ["prototype UI mode", { VITE_UI_MODE: "prototype" }, /Invalid VITE_UI_MODE/],
+    ["invalid indexing flag", { VITE_ALLOW_INDEXING: "true" }, /Invalid VITE_ALLOW_INDEXING/],
+    ["disallowed VITE secret key", { VITE_SECRET_TOKEN: "never-bundle-this-token" }, /Disallowed VITE_\*/],
+  ] as const) {
+    const directory = await mkdtemp(join(tmpdir(), "pyai-reject-build-"));
+    try {
+      await assert.rejects(buildWithProcessEnv(directory, extraEnv), pattern, label);
+      await assert.rejects(access(join(directory, "dist", "index.html")), { code: "ENOENT" });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 });
 
