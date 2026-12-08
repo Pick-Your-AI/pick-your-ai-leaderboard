@@ -59,6 +59,8 @@ def verify_artifact(
     expected_repo: str,
     expected_sha: str,
     expected_prepare_run_id: str,
+    expected_workflow_commit: str | None = None,
+    expected_htaccess: Path | None = None,
 ) -> dict:
     if not HEX40.fullmatch(expected_sha):
         fail(f"expected-sha must be a 40-char lowercase hex commit, got '{expected_sha}'")
@@ -66,6 +68,10 @@ def verify_artifact(
         fail(f"expected-prepare-run-id must be a positive integer, got '{expected_prepare_run_id}'")
     if not expected_repo or "/" not in expected_repo:
         fail(f"expected-repo must be owner/name, got '{expected_repo}'")
+    if expected_workflow_commit is not None and not HEX40.fullmatch(expected_workflow_commit):
+        fail(f"expected-workflow-commit must be a 40-char lowercase hex commit, got '{expected_workflow_commit}'")
+    if expected_htaccess is not None and not is_regular_file(expected_htaccess):
+        fail(f"expected-htaccess is missing or not a regular file: {expected_htaccess}")
 
     if artifact_dir.is_symlink() or not artifact_dir.is_dir():
         fail(f"artifact directory is missing or invalid: {artifact_dir}")
@@ -98,19 +104,24 @@ def verify_artifact(
     if source.get("commit") != expected_sha:
         fail(f"source.commit mismatch: {source.get('commit')!r} != {expected_sha!r}")
     for key in ("runtime_run_id", "runtime_run_attempt"):
-        val = str(source.get(key, ""))
-        if not POS_INT.fullmatch(val):
-            fail(f"invalid source.{key}: {source.get(key)!r}")
+        val = source.get(key)
+        if not isinstance(val, str) or not POS_INT.fullmatch(val):
+            fail(f"invalid source.{key}: {val!r}")
 
-    if str(preparation.get("run_id", "")) != expected_prepare_run_id:
-        fail(f"preparation.run_id mismatch: {preparation.get('run_id')!r} != {expected_prepare_run_id!r}")
-    if not POS_INT.fullmatch(str(preparation.get("run_attempt", ""))):
-        fail(f"invalid preparation.run_attempt: {preparation.get('run_attempt')!r}")
+    prep_run_id = preparation.get("run_id")
+    if not isinstance(prep_run_id, str) or prep_run_id != expected_prepare_run_id:
+        fail(f"preparation.run_id mismatch: {prep_run_id!r} != {expected_prepare_run_id!r}")
+    prep_attempt = preparation.get("run_attempt")
+    if not isinstance(prep_attempt, str) or not POS_INT.fullmatch(prep_attempt):
+        fail(f"invalid preparation.run_attempt: {prep_attempt!r}")
     expected_workflow_ref = f"{expected_repo}/.github/workflows/prepare-site.yml@refs/heads/main"
     if preparation.get("workflow_ref") != expected_workflow_ref:
         fail(f"preparation.workflow_ref mismatch: {preparation.get('workflow_ref')!r} != {expected_workflow_ref!r}")
-    if not HEX40.fullmatch(str(preparation.get("workflow_commit", ""))):
-        fail(f"invalid preparation.workflow_commit: {preparation.get('workflow_commit')!r}")
+    workflow_commit = preparation.get("workflow_commit")
+    if not isinstance(workflow_commit, str) or not HEX40.fullmatch(workflow_commit):
+        fail(f"invalid preparation.workflow_commit: {workflow_commit!r}")
+    if expected_workflow_commit is not None and workflow_commit != expected_workflow_commit:
+        fail(f"preparation.workflow_commit mismatch: {workflow_commit!r} != {expected_workflow_commit!r}")
 
     public_dir = artifact_dir / "public"
     if public_dir.is_symlink() or not public_dir.is_dir():
@@ -198,11 +209,16 @@ def verify_artifact(
         fail(f"public/.htaccess must contain only header-only frame-ancestors CSP, found: {csp_headers}")
     if EXPECTED_BACKEND_404_RULE not in htaccess_lines:
         fail("public/.htaccess is missing active case-insensitive backend 404 isolation rule")
+    if expected_htaccess is not None:
+        if actual_files[".htaccess"].read_bytes() != expected_htaccess.read_bytes():
+            fail(f"public/.htaccess does not match reviewed {expected_htaccess}")
 
     try:
         version = json.loads(read_utf8(actual_files["version.json"], "public/version.json"))
     except json.JSONDecodeError as exc:
         fail(f"public/version.json is invalid JSON: {exc}")
+    if not isinstance(version, dict):
+        fail("public/version.json must be a JSON object")
     if version.get("app") != "pick-your-ai-leaderboard":
         fail(f"public/version.json unexpected app: {version.get('app')!r}")
     if version.get("commit") != expected_sha:
@@ -215,6 +231,8 @@ def verify_artifact(
         program_dir = json.loads(read_utf8(actual_files["program-directory.json"], "public/program-directory.json"))
     except json.JSONDecodeError as exc:
         fail(f"public/program-directory.json is invalid JSON: {exc}")
+    if not isinstance(program_dir, dict):
+        fail("public/program-directory.json must be a JSON object")
     if program_dir.get("schemaVersion") != "program-directory/v1":
         fail(f"public/program-directory.json unexpected schemaVersion: {program_dir.get('schemaVersion')!r}")
     if not isinstance(program_dir.get("programs"), list) or not program_dir["programs"]:
@@ -233,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-repo", required=True)
     parser.add_argument("--expected-sha", required=True)
     parser.add_argument("--expected-prepare-run-id", required=True)
+    parser.add_argument("--expected-workflow-commit", default=None)
+    parser.add_argument("--expected-htaccess", type=Path, default=None)
     args = parser.parse_args(argv)
 
     summary = verify_artifact(
@@ -240,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
         expected_repo=args.expected_repo,
         expected_sha=args.expected_sha,
         expected_prepare_run_id=args.expected_prepare_run_id,
+        expected_workflow_commit=args.expected_workflow_commit,
+        expected_htaccess=args.expected_htaccess,
     )
     print(
         f"Verified {summary['files']} release files for commit {summary['commit']} "

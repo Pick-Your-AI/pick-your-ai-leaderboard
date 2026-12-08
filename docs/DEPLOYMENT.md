@@ -131,14 +131,14 @@ To deploy a specific checked build candidate:
 3. The workflow performs:
    1. Run verification (`prepare-site.yml`, completed, success, same repository) and unique artifact resolution.
    2. Strict offline provenance verification via `scripts/deploy/verify-provenance.py` (exact 1:1 file manifest, SHA-256 and byte-length verification, embedded meta CSP check, `.htaccess` header-only CSP and backend `404` checks, `version.json` SHA match, and `program-directory.json` schema check).
-   3. Staged SSH/rsync upload to `~/leaderboard-releases/.incoming-<sha>` → atomic `finalize` → on-host `validate` → `activate` (with `flock` locking, pre-activation docroot backup in `~/leaderboard-releases/backups/`, and `.well-known`/`cgi-bin` preservation).
+   3. Staged SSH/rsync upload to `~/leaderboard-releases/.incoming-<sha>` → staging-validated `finalize` (preserving any live same-SHA build for rollback) → on-host `validate` → `activate` (with `flock` locking, pre-activation docroot backup in `~/leaderboard-releases/backups/`, and `.well-known`/`cgi-bin` preservation).
    4. Live HTTPS verification via `scripts/deploy/verify-live.sh` (checking `version.json` SHA, security headers, embedded meta CSP, immutable `/assets/*`, `program-directory.json`, SPA deep links, missing-asset `404`, dotfile blocking, backend non-SPA/`404` isolation, and canonical redirects).
    5. **Automatic restore** (`remote-release.sh restore`) if activation or live verification fails, returning `~/public_html/leaderboard.pickyour.ai` to the previously active release (or pre-deploy empty state if it was the first deploy) while preserving `.well-known` and `cgi-bin`.
    6. `remote-release.sh prune 5` on success, keeping the 5 newest releases plus `current`, `previous`, and `restore` targets.
 
 ### Rolling back
 
-- **Via GitHub Actions:** Run **Actions → Deploy static site (GoDaddy) → Run workflow** on `main` with `rollback_to=<full 40-char sha>` (leaving `source_sha` and `prepare_run_id` empty). The workflow validates the retained release in `~/leaderboard-releases/<sha>`, activates it, runs `verify-live.sh`, and auto-restores if verification fails.
+- **Via GitHub Actions:** Run **Actions → Deploy static site (GoDaddy) → Run workflow** on `main` with `rollback_to=<full 40-char sha>` (leaving `source_sha`, `prepare_run_id`, and `artifact_name` empty). The workflow validates the retained release in `~/leaderboard-releases/<sha>`, activates it, runs `verify-live.sh`, and auto-restores if verification fails.
 - **Directly over SSH (emergency):**
   ```sh
   ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh

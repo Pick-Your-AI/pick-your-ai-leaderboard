@@ -90,7 +90,7 @@ test("deploy/.htaccess preserves embedded meta CSP and enforces static origin ru
     "RewriteCond %{REQUEST_URI} !^/assets/ [NC]",
     "RewriteCond %{REQUEST_URI} !^/version\\.json$ [NC]",
     "RewriteCond %{REQUEST_URI} !^/program-directory\\.json$ [NC]",
-    "RewriteCond %{REQUEST_URI} !\\.[A-Za-z0-9]{1,8}$",
+    "RewriteCond %{REQUEST_URI} !\\.(?:js|mjs|cjs|css|map|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|webmanifest|xml|txt|pdf|wasm)$ [NC]",
     "RewriteRule ^ index.html [L]",
     'Header always set Cache-Control "public, max-age=31536000, immutable" "expr=%{REQUEST_STATUS} == 200"',
     'Header always set Cache-Control "no-cache, must-revalidate" "expr=%{REQUEST_STATUS} != 200"',
@@ -258,6 +258,17 @@ test("remote-release.sh enforces isolation rails and runs prepare/finalize/valid
     await assert.rejects(stat(join(docroot, "assets", "index-v2.js")), { code: "ENOENT" });
     assert.equal(await readFile(join(docroot, ".well-known", "acme-challenge", "token.txt"), "utf8"), "autossl-ok\n");
     assert.equal(await readFile(join(docroot, "cgi-bin", "keep.txt"), "utf8"), "cgi-ok\n");
+
+    // Re-deploying the active SHA preserves the prior build so restore reverts to v1 rather than the rebuild.
+    const prep1b = await runRemoteRelease(mockHome, ["prepare", sha1]);
+    const staging1b = prep1b.stdout.trim();
+    await rm(staging1b, { recursive: true, force: true });
+    await seedMockRelease(staging1b, sha1, "v1b", htaccessContent, programDirectoryContent);
+    await runRemoteRelease(mockHome, ["finalize", sha1]);
+    await runRemoteRelease(mockHome, ["activate", sha1]);
+    assert.match(await readFile(join(docroot, "index.html"), "utf8"), />v1b</);
+    await runRemoteRelease(mockHome, ["restore", sha1]);
+    assert.match(await readFile(join(docroot, "index.html"), "utf8"), />v1</);
 
     // 6. Finalize rejects invalid staging (mismatched SHA, symlinks, missing .htaccess) without destroying good releases.
     const prepBad = await runRemoteRelease(mockHome, ["prepare", shaBad]);

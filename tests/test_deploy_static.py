@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -105,24 +107,31 @@ def rebuild_provenance_hashes(base: Path) -> None:
     (base / "build-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
 
-def run_verify(artifact_dir: Path, repo: str = REPO, sha: str = SHA, run_id: str = PREPARE_RUN_ID):
-    return subprocess.run(
-        [
-            sys.executable,
-            str(VERIFY_PROVENANCE),
-            "--artifact-dir",
-            str(artifact_dir),
-            "--expected-repo",
-            repo,
-            "--expected-sha",
-            sha,
-            "--expected-prepare-run-id",
-            run_id,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def run_verify(
+    artifact_dir: Path,
+    repo: str = REPO,
+    sha: str = SHA,
+    run_id: str = PREPARE_RUN_ID,
+    workflow_commit: str | None = WORKFLOW_SHA,
+    expected_htaccess: Path | None = HTACCESS,
+):
+    cmd = [
+        sys.executable,
+        str(VERIFY_PROVENANCE),
+        "--artifact-dir",
+        str(artifact_dir),
+        "--expected-repo",
+        repo,
+        "--expected-sha",
+        sha,
+        "--expected-prepare-run-id",
+        run_id,
+    ]
+    if workflow_commit is not None:
+        cmd.extend(["--expected-workflow-commit", workflow_commit])
+    if expected_htaccess is not None:
+        cmd.extend(["--expected-htaccess", str(expected_htaccess)])
+    return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
 class StaticDeployWorkflowContractTests(unittest.TestCase):
@@ -148,6 +157,8 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
             "vars.DEPLOY_DISPATCHERS",
             "leaderboard-production-static",
             "scripts/deploy/verify-provenance.py",
+            "--expected-workflow-commit",
+            "--expected-htaccess",
             "scripts/deploy/setup-ssh.sh",
             "scripts/deploy/remote-release.sh",
             "scripts/deploy/verify-live.sh",
@@ -319,6 +330,129 @@ class VerifyProvenanceTests(unittest.TestCase):
             self.assertNotEqual(run_verify(artifact, sha="c" * 40).returncode, 0)
             self.assertNotEqual(run_verify(artifact, repo="Other/repo").returncode, 0)
             self.assertNotEqual(run_verify(artifact, run_id="111").returncode, 0)
+            self.assertNotEqual(run_verify(artifact, workflow_commit="d" * 40).returncode, 0)
+            other_htaccess = Path(tmp) / "other.htaccess"
+            other_htaccess.write_text("# different\n", encoding="utf-8")
+            result = run_verify(artifact, expected_htaccess=other_htaccess)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("does not match reviewed", result.stderr)
+
+    def test_remote_release_handles_absent_cgi_bin_and_same_sha_rebuild_restore(self):
+        remote_script = ROOT / "scripts/deploy/remote-release.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            docroot = home / "public_html" / "leaderboard.pickyour.ai"
+            (docroot / ".well-known").mkdir(parents=True)
+            (docroot / ".well-known" / "token.txt").write_text("ok\n", encoding="utf-8")
+            # Intentionally omit cgi-bin to verify activate/restore do not abort under set -e.
+            test_path = os.environ.get("PATH", "/usr/bin:/bin")
+            if shutil.which("rsync") is None:
+                shim_dir = home / "bin"
+                shim_dir.mkdir()
+                shim = shim_dir / "rsync"
+                shim.write_text(
+                    f"#!{sys.executable}\n"
+                    "import os, shutil, sys\n"
+                    "from pathlib import Path\n"
+                    "excludes = set()\n"
+                    "positional = []\n"
+                    "for arg in sys.argv[1:]:\n"
+                    "    if arg.startswith('--exclude=/'):\n"
+                    "        excludes.add(arg[len('--exclude=/'):])\n"
+                    "    elif not arg.startswith('-'):\n"
+                    "        positional.append(arg)\n"
+                    "src, dst = Path(positional[-2]), Path(positional[-1])\n"
+                    "for child in list(dst.iterdir()):\n"
+                    "    if child.name in excludes:\n"
+                    "        continue\n"
+                    "    if child.is_dir() and not child.is_symlink():\n"
+                    "        shutil.rmtree(child)\n"
+                    "    else:\n"
+                    "        child.unlink()\n"
+                    "for child in src.iterdir():\n"
+                    "    if child.name in excludes:\n"
+                    "        continue\n"
+                    "    target = dst / child.name\n"
+                    "    if child.is_dir():\n"
+                    "        shutil.copytree(child, target, symlinks=False)\n"
+                    "    else:\n"
+                    "        shutil.copy2(child, target)\n",
+                    encoding="utf-8",
+                )
+                shim.chmod(0o755)
+                test_path = f"{shim_dir}:{test_path}"
+
+            def run_remote(*args: str):
+                return subprocess.run(
+                    ["bash", str(remote_script), *args],
+                    env={"PATH": test_path, "HOME": str(home)},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            def write_release(target: Path, sha: str, marker: str) -> None:
+                (target / "assets").mkdir(parents=True, exist_ok=True)
+                (target / "assets" / f"index-{marker}.js").write_text(f"console.log('{marker}');\n", encoding="utf-8")
+                (target / "index.html").write_text(
+                    '<!doctype html><html><head>'
+                    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+                    f'<script src="/assets/index-{marker}.js"></script></head>'
+                    f'<body><div id="root">{marker}</div></body></html>\n',
+                    encoding="utf-8",
+                )
+                (target / ".htaccess").write_bytes(HTACCESS.read_bytes())
+                (target / "program-directory.json").write_bytes(PROGRAM_DIRECTORY.read_bytes())
+                (target / "version.json").write_text(
+                    json.dumps(
+                        {
+                            "app": "pick-your-ai-leaderboard",
+                            "commit": sha,
+                            "builtAt": "2026-12-08T19:00:00.000Z",
+                            "version": "0.1.0",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            sha1 = "1" * 40
+            sha2 = "2" * 40
+            prep1 = run_remote("prepare", sha1)
+            self.assertEqual(prep1.returncode, 0, prep1.stderr)
+            staging1 = Path(prep1.stdout.strip())
+            write_release(staging1, sha1, "v1")
+            self.assertEqual(run_remote("finalize", sha1).returncode, 0)
+            act1 = run_remote("activate", sha1)
+            self.assertEqual(act1.returncode, 0, act1.stderr)
+            self.assertIn(">v1<", (docroot / "index.html").read_text(encoding="utf-8"))
+
+            # Activate sha2, then re-deploy a broken rebuild of sha2 and restore -> must revert to v2 (not v2b) and keep previous=sha1.
+            prep2 = run_remote("prepare", sha2)
+            self.assertEqual(prep2.returncode, 0, prep2.stderr)
+            staging2 = Path(prep2.stdout.strip())
+            subprocess.run(["rm", "-rf", str(staging2)], check=True)
+            write_release(staging2, sha2, "v2")
+            self.assertEqual(run_remote("finalize", sha2).returncode, 0)
+            self.assertEqual(run_remote("activate", sha2).returncode, 0)
+            self.assertIn(">v2<", (docroot / "index.html").read_text(encoding="utf-8"))
+
+            prep2b = run_remote("prepare", sha2)
+            self.assertEqual(prep2b.returncode, 0, prep2b.stderr)
+            staging2b = Path(prep2b.stdout.strip())
+            subprocess.run(["rm", "-rf", str(staging2b)], check=True)
+            write_release(staging2b, sha2, "v2b")
+            self.assertEqual(run_remote("finalize", sha2).returncode, 0)
+            self.assertEqual(run_remote("activate", sha2).returncode, 0)
+            self.assertIn(">v2b<", (docroot / "index.html").read_text(encoding="utf-8"))
+
+            rest2b = run_remote("restore", sha2)
+            self.assertEqual(rest2b.returncode, 0, rest2b.stderr)
+            self.assertIn(">v2<", (docroot / "index.html").read_text(encoding="utf-8"))
+            status = run_remote("status")
+            self.assertIn(f"current={sha2}", status.stdout)
+            self.assertIn(f"previous={sha1}", status.stdout)
+            self.assertEqual((docroot / ".well-known" / "token.txt").read_text(encoding="utf-8"), "ok\n")
 
 
 if __name__ == "__main__":

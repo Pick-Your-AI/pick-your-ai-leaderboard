@@ -175,7 +175,7 @@ case "$cmd" in
     staging="$RELEASES/.incoming-$1"
     rm -rf "$staging"
     seed="$(cat "$STATE/current" 2>/dev/null || true)"
-    if [ -n "$seed" ] && [ ! -L "$RELEASES/$seed" ] && [ -d "$RELEASES/$seed" ]; then
+    if [[ "$seed" =~ ^[0-9a-f]{40}$ ]] && [ ! -L "$RELEASES/$seed" ] && [ -d "$RELEASES/$seed" ]; then
       cp -a "$RELEASES/$seed" "$staging"
     else
       mkdir -p "$staging"
@@ -189,13 +189,22 @@ case "$cmd" in
     [ ! -L "$staging" ] && [ -d "$staging" ] || die "nothing staged for $sha"
     # Validate staging before replacing any retained release on disk.
     validate_dir "$staging" "$sha"
+    cur="$(cat "$STATE/current" 2>/dev/null || true)"
     old_backup="$RELEASES/.replacing-$sha-$$"
     rm -rf "$old_backup"
     if [ -e "$RELEASES/$sha" ]; then
       mv "$RELEASES/$sha" "$old_backup"
     fi
     mv "$staging" "$RELEASES/$sha"
-    rm -rf "$old_backup"
+    if [ -e "$old_backup" ]; then
+      if [ "$cur" = "$sha" ] && [ ! -L "$old_backup" ] && [ -d "$old_backup" ]; then
+        # Preserve the currently live build so auto-restore can revert a broken rebuild of the same SHA.
+        rm -rf "${RELEASES:?}/.replaced-$sha"
+        mv "$old_backup" "$RELEASES/.replaced-$sha"
+      else
+        rm -rf "$old_backup"
+      fi
+    fi
     touch "$RELEASES/$sha"
     echo "finalized $sha"
     ;;
@@ -206,10 +215,20 @@ case "$cmd" in
     need_sha "${1:-}"; sha="$1"
     validate "$sha" >/dev/null
     cur="$(cat "$STATE/current" 2>/dev/null || true)"
+    prev="$(cat "$STATE/previous" 2>/dev/null || true)"
     existed=()
-    for p in "${PRESERVE[@]}"; do [ -e "$DOCROOT/$p" ] && existed+=("$p"); done
-    echo "$cur" >"$STATE/restore"
+    for p in "${PRESERVE[@]}"; do
+      if [ -e "$DOCROOT/$p" ]; then
+        existed+=("$p")
+      fi
+    done
     backup_docroot
+    restore_target="$cur"
+    if [ "$cur" = "$sha" ] && [ ! -L "$RELEASES/.replaced-$sha" ] && [ -d "$RELEASES/.replaced-$sha" ]; then
+      restore_target=".replaced-$sha"
+    fi
+    echo "$restore_target" >"$STATE/restore"
+    echo "$prev" >"$STATE/restore_previous"
     echo "$sha" >"$STATE/activating"
     sync_into_docroot "$RELEASES/$sha"
     if [ "$cur" != "$sha" ]; then echo "$cur" >"$STATE/previous"; fi
@@ -229,25 +248,45 @@ case "$cmd" in
       exit 0
     fi
     existed=()
-    for p in "${PRESERVE[@]}"; do [ -e "$DOCROOT/$p" ] && existed+=("$p"); done
+    for p in "${PRESERVE[@]}"; do
+      if [ -e "$DOCROOT/$p" ]; then
+        existed+=("$p")
+      fi
+    done
     if [ -z "$target" ]; then
       empty="$RELEASES/.empty-$$"
       rm -rf "$empty"; mkdir -m 755 "$empty"
       sync_into_docroot "$empty"
       rmdir "$empty"
       : >"$STATE/current"
+      if [ -f "$STATE/restore_previous" ]; then
+        cp "$STATE/restore_previous" "$STATE/previous"
+      fi
       rm -f "$STATE/activating"
       for p in "${existed[@]}"; do [ -e "$DOCROOT/$p" ] || die "preserved path $p missing after restore"; done
       log "restored empty docroot (nothing was live before; replaced ${failed:-${activating:-none}})"
-    elif [ -L "$RELEASES/$target" ] || [ ! -d "$RELEASES/$target" ]; then
-      die "restore target $target missing from $RELEASES; refusing to wipe docroot"
     else
-      validate "$target" >/dev/null
+      if ! [[ "$target" =~ ^[0-9a-f]{40}$ || "$target" =~ ^\.replaced-[0-9a-f]{40}$ ]]; then
+        die "invalid restore target '$target'; refusing to wipe docroot"
+      fi
+      target_sha="${target#.replaced-}"
+      if [ -L "$RELEASES/$target" ] || [ ! -d "$RELEASES/$target" ]; then
+        die "restore target $target missing from $RELEASES; refusing to wipe docroot"
+      fi
+      validate_dir "$RELEASES/$target" "$target_sha"
       sync_into_docroot "$RELEASES/$target"
-      echo "$target" >"$STATE/current"
+      if [[ "$target" == .replaced-* ]]; then
+        rm -rf "${RELEASES:?}/$target_sha"
+        mv "$RELEASES/$target" "$RELEASES/$target_sha"
+        echo "$target_sha" >"$STATE/restore"
+      fi
+      echo "$target_sha" >"$STATE/current"
+      if [ -f "$STATE/restore_previous" ]; then
+        cp "$STATE/restore_previous" "$STATE/previous"
+      fi
       rm -f "$STATE/activating"
       for p in "${existed[@]}"; do [ -e "$DOCROOT/$p" ] || die "preserved path $p missing after restore"; done
-      log "restored $target (replacing ${failed:-${activating:-none}})"
+      log "restored $target_sha (replacing ${failed:-${activating:-none}})"
     fi
     ;;
   status)
@@ -264,13 +303,20 @@ case "$cmd" in
     cur="$(cat "$STATE/current" 2>/dev/null || true)"
     prev="$(cat "$STATE/previous" 2>/dev/null || true)"
     rest="$(cat "$STATE/restore" 2>/dev/null || true)"
+    rest_sha="${rest#.replaced-}"
     act="$(cat "$STATE/activating" 2>/dev/null || true)"
     # Only prune abandoned staging directories older than 60 minutes to avoid colliding with an active upload.
     find "$RELEASES" -maxdepth 1 -name '.incoming-*' -mmin +60 -exec rm -rf -- {} +
+    for rep in "$RELEASES"/.replaced-*; do
+      [ -e "$rep" ] || continue
+      if [ "$(basename "$rep")" != "$rest" ]; then
+        rm -rf -- "$rep"
+      fi
+    done
     n=0
     for r in $(ls -1t "$RELEASES" | grep -E '^[0-9a-f]{40}$' || true); do
       n=$((n + 1))
-      if [ "$n" -le "$keep" ] || [ "$r" = "$cur" ] || [ "$r" = "$prev" ] || [ "$r" = "$rest" ] || [ "$r" = "$act" ]; then
+      if [ "$n" -le "$keep" ] || [ "$r" = "$cur" ] || [ "$r" = "$prev" ] || [ "$r" = "$rest" ] || [ "$r" = "$rest_sha" ] || [ "$r" = "$act" ]; then
         continue
       fi
       rm -rf "${RELEASES:?}/$r"

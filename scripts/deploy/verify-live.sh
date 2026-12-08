@@ -32,6 +32,9 @@ trap 'rm -rf "$TMPDIR_VERIFY"' EXIT
 access_headers=()
 if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
   access_headers=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+elif [ -n "${CF_ACCESS_CLIENT_ID:-}" ] || [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+  echo "verify-live: both CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be set together" >&2
+  exit 1
 fi
 
 extra_resolve=()
@@ -54,7 +57,9 @@ bad() { echo "  FAIL $*"; fail=1; }
 echo "Verifying $BASE serves commit $SHA"
 
 # Detect Cloudflare Access interactive login redirect when no service token is provided.
-probe="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 "${access_headers[@]}" "$BASE/version.json?probe=$SHA" || printf '000 ')"
+if ! probe="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 "${access_headers[@]}" "$BASE/version.json?probe=$SHA")"; then
+  probe="000 "
+fi
 probe_code="${probe%% *}"
 probe_loc="${probe#* }"
 if [ "$probe_code" = "302" ] && [[ "$probe_loc" == *".cloudflareaccess.com/"* ]]; then
@@ -62,7 +67,7 @@ if [ "$probe_code" = "302" ] && [[ "$probe_loc" == *".cloudflareaccess.com/"* ]]
     bad "Cloudflare Access redirected despite service token headers (check Service Auth policy)"
   elif [ -n "$ORIGIN_IP" ]; then
     ok "Cloudflare Access gate active at edge (302 -> cloudflareaccess.com); verifying origin directly via $ORIGIN_IP"
-    extra_resolve=(--resolve "$HOST:443:$ORIGIN_IP")
+    extra_resolve=(--connect-to "$HOST:443:$ORIGIN_IP:443")
   else
     bad "Cloudflare Access redirected to login and neither service token nor GODADDY_HOST was set"
   fi
@@ -117,7 +122,7 @@ fi
 
 grep -qi '^x-content-type-options:[[:space:]]*nosniff[[:space:]]*$' <<<"$hdr" && ok "header X-Content-Type-Options: nosniff" || bad "missing or weak X-Content-Type-Options"
 grep -qi '^referrer-policy:[[:space:]]*no-referrer[[:space:]]*$' <<<"$hdr" && ok "header Referrer-Policy: no-referrer" || bad "missing or weak Referrer-Policy"
-grep -qi '^strict-transport-security:[[:space:]]*max-age=31536000([[:space:]]*;.*)?[[:space:]]*$' <<<"$hdr" && ok "header Strict-Transport-Security" || bad "missing Strict-Transport-Security"
+grep -Eqi '^strict-transport-security:[[:space:]]*max-age=31536000([[:space:]]*;.*)?[[:space:]]*$' <<<"$hdr" && ok "header Strict-Transport-Security" || bad "missing Strict-Transport-Security"
 grep -qi '^cross-origin-opener-policy:[[:space:]]*same-origin[[:space:]]*$' <<<"$hdr" && ok "header Cross-Origin-Opener-Policy: same-origin" || bad "missing or weak Cross-Origin-Opener-Policy"
 grep -qi '^cross-origin-resource-policy:[[:space:]]*same-origin[[:space:]]*$' <<<"$hdr" && ok "header Cross-Origin-Resource-Policy: same-origin" || bad "missing or weak Cross-Origin-Resource-Policy"
 if grep -qi '^x-powered-by:' <<<"$hdr"; then
@@ -175,8 +180,8 @@ else
   bad "program-directory.json invalid"
 fi
 
-# 5. SPA deep links refresh to index.html (200 HTML, no-cache).
-for route in /leaderboards/pr_opened /contributors /contributions/example /activity /methodology /methodology/pr_opened /coverage /corrections /account /admin /live /start /projects/research /prototype; do
+# 5. SPA deep links refresh to index.html (200 HTML, no-cache), including dot-containing project IDs.
+for route in /leaderboards/pr_opened /contributors /contributions/example /activity /methodology /methodology/pr_opened /coverage /corrections /account /admin /live /start /programs/website /projects/research /projects/pickyour.ai /prototype; do
   rm -f "$TMPDIR_VERIFY/route.html"
   if raw_rhdr="$(c -o "$TMPDIR_VERIFY/route.html" -D - --max-time 15 "$BASE$route")"; then
     rhdr="$(printf '%s\n' "$raw_rhdr" | final_headers)"
@@ -237,7 +242,7 @@ for backend in /api/v1/health /API/v1/health /controls/auth/login /webhooks/gith
   fi
   if [ -n "$ORIGIN_IP" ]; then
     rm -f "$TMPDIR_VERIFY/origin-backend"
-    ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --resolve "$HOST:443:$ORIGIN_IP" "$BASE$backend" || printf '000')"
+    ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --connect-to "$HOST:443:$ORIGIN_IP:443" "$BASE$backend" || printf '000')"
     if [ "$ocode" = "404" ] && ! grep -q 'id="root"' "$TMPDIR_VERIFY/origin-backend" 2>/dev/null; then
       ok "origin $backend -> 404"
     else
@@ -249,16 +254,16 @@ done
 # 9. Canonical redirects: HTTP -> HTTPS and www.leaderboard -> leaderboard.
 http_resolve=()
 if [ "${#extra_resolve[@]}" -gt 0 ] && [ -n "$ORIGIN_IP" ]; then
-  http_resolve=(--resolve "$HOST:80:$ORIGIN_IP")
+  http_resolve=(--connect-to "$HOST:80:$ORIGIN_IP:80")
 fi
 loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 "${http_resolve[@]}" "http://$HOST/leaderboards" || printf '000 ')"
 [[ "$loc" == 30[18]\ https://$HOST/leaderboards ]] && ok "http -> https ($loc)" || bad "http redirect: $loc"
 
 if [ -n "$ORIGIN_IP" ]; then
-  www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --resolve "www.$HOST:80:$ORIGIN_IP" "http://www.$HOST/leaderboards?x=1" || printf '000 ')"
+  www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --connect-to "www.$HOST:80:$ORIGIN_IP:80" "http://www.$HOST/leaderboards?x=1" || printf '000 ')"
   [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] && ok "www -> canonical on origin ($www_loc)" || bad "www redirect on origin: $www_loc"
 elif [ "${VERIFY_WWW:-0}" = "1" ]; then
-  www_loc="$(c -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "https://www.$HOST/leaderboards?x=1" || printf '000 ')"
+  www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 "https://www.$HOST/leaderboards?x=1" || printf '000 ')"
   [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] && ok "www -> canonical ($www_loc)" || bad "www redirect: $www_loc"
 fi
 

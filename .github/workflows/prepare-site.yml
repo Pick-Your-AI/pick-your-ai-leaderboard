@@ -131,7 +131,9 @@ jobs:
             --artifact-dir "${RUNNER_TEMP}/site-build" \
             --expected-repo "${GITHUB_REPOSITORY}" \
             --expected-sha "${SOURCE_SHA}" \
-            --expected-prepare-run-id "${GITHUB_RUN_ID}"
+            --expected-prepare-run-id "${GITHUB_RUN_ID}" \
+            --expected-workflow-commit "${GITHUB_WORKFLOW_SHA}" \
+            --expected-htaccess "deploy/.htaccess"
       - name: Retain the source-bound build candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
