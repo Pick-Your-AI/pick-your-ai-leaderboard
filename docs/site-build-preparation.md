@@ -15,7 +15,10 @@ npm 12.2.0, and runs the repository's production build.
 Each retained artifact name contains the source commit, Runtime run ID and
 attempt, and preparation run ID and attempt. The artifact contains:
 
-- `public/`: the built web files, including the required `index.html`.
+- `public/`: the built web files, including the required `index.html`,
+  `.htaccess` (verified byte-for-byte against `deploy/.htaccess`),
+  `version.json` (stamped with the exact `SOURCE_SHA`), and
+  `program-directory.json`.
 - `build-provenance.json`: the source and both run identities, the preparation
   workflow's own revision and ref, and every web file's relative path, byte
   count and SHA-256.
@@ -27,28 +30,38 @@ the triggering run's source. The workflow begins triggering after this file is
 accepted onto the default branch. Existing PR checks alone do not execute this
 new event path.
 
-The preparation rejects a missing or empty `index.html`; empty ancillary files
-are allowed. The upload has seven-day retention and cannot overwrite an existing
-artifact. Hidden files, links and special files are rejected before
-copying, so the explicit manifest covers the uploaded public file set. A failed
-build or provenance step prevents the upload. The pinned
+The preparation rejects a missing or empty `index.html`, `.htaccess`,
+`version.json`, or `program-directory.json`, and rejects any mismatch between
+`apps/web/dist/.htaccess` and `deploy/.htaccess` or between `version.json` and
+`SOURCE_SHA`; empty ancillary files are allowed. The upload has seven-day
+retention and cannot overwrite an existing artifact. Root-level `.htaccess` is
+the sole explicitly reviewed hidden file permitted; all other hidden files,
+links and special files are rejected before copying, so the explicit manifest
+covers the uploaded public file set. A failed build or provenance step prevents
+the upload. The pinned
 [`upload-artifact` action](https://github.com/actions/upload-artifact) also records
 the artifact ID and archive digest in the run.
 
 An older Runtime run may finish after a newer one. Both may retain independently
 named candidates. Completion order selects no deployment, and there is no mutable
 `latest` artifact, shared cancellation group, deployment-branch push or overwrite.
-A future release receiver must select and verify the exact source, artifact and
-appropriate run evidence; it must not choose whichever run finished last.
+A release receiver (such as the manual
+[static deploy workflow](../.github/workflows/deploy-static.yml)) must select
+and verify the exact source, artifact and appropriate run evidence; it must not
+choose whichever run finished last.
 
 ## Hosting and release handoff
 
 This workflow has read-only repository permissions and publishes no Git branch
-or hosted site. It creates no Apache configuration or `/api/` rejection rule.
-The frontend's default `/api/v1` requests still require the same-origin service
-in the accepted [hosting architecture](hosting-architecture.md). A static build
-does not supply that gateway, the Node runtime, durable stores or protected
-controls.
+or hosted site. Static frontend deployment to GoDaddy cPanel hosting is handled
+separately through the manual workflow in
+[`.github/workflows/deploy-static.yml`](../.github/workflows/deploy-static.yml)
+and documented in [DEPLOYMENT.md](DEPLOYMENT.md), with `deploy/.htaccess`
+returning `404` for `/api/*`, `/controls/*`, and `/webhooks/*` if hit directly
+on the static origin. The frontend's default `/api/v1` requests still require
+the same-origin service in the accepted [hosting architecture](hosting-architecture.md).
+A static build does not supply that gateway, the Node runtime, durable stores
+or protected controls.
 
 The selected gateway and protected host still need implementation and staging
 verification under #48. Deployment additionally requires the exact environment,

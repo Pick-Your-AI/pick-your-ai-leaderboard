@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Verify a downloaded prepare-site build artifact against its build-provenance.json."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import stat
+import sys
+
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+POS_INT = re.compile(r"^[1-9][0-9]*$")
+ASSET_REF = re.compile(r"""/assets/[^"' >]+""")
+REQUIRED_FILES = ("index.html", ".htaccess", "version.json", "program-directory.json")
+
+
+def fail(message: str) -> None:
+    print(f"verify-provenance: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def is_regular_file(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        return False
+    return stat.S_ISREG(mode)
+
+
+def verify_artifact(
+    artifact_dir: Path,
+    expected_repo: str,
+    expected_sha: str,
+    expected_prepare_run_id: str,
+) -> dict:
+    if not HEX40.fullmatch(expected_sha):
+        fail(f"expected-sha must be a 40-char lowercase hex commit, got '{expected_sha}'")
+    if not POS_INT.fullmatch(expected_prepare_run_id):
+        fail(f"expected-prepare-run-id must be a positive integer, got '{expected_prepare_run_id}'")
+    if not expected_repo or "/" not in expected_repo:
+        fail(f"expected-repo must be owner/name, got '{expected_repo}'")
+
+    if artifact_dir.is_symlink() or not artifact_dir.is_dir():
+        fail(f"artifact directory is missing or invalid: {artifact_dir}")
+
+    provenance_path = artifact_dir / "build-provenance.json"
+    if not is_regular_file(provenance_path):
+        fail("missing regular build-provenance.json")
+
+    try:
+        provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(f"unable to parse build-provenance.json: {exc}")
+
+    if not isinstance(provenance, dict):
+        fail("build-provenance.json must be a JSON object")
+    if provenance.get("schema_version") != 1:
+        fail(f"unsupported provenance schema_version: {provenance.get('schema_version')!r}")
+    if provenance.get("kind") != "static-build-preparation":
+        fail(f"unexpected provenance kind: {provenance.get('kind')!r}")
+
+    source = provenance.get("source")
+    preparation = provenance.get("preparation")
+    manifest_files = provenance.get("files")
+    if not isinstance(source, dict) or not isinstance(preparation, dict) or not isinstance(manifest_files, list):
+        fail("build-provenance.json missing source, preparation, or files sections")
+
+    if source.get("repository") != expected_repo:
+        fail(f"source.repository mismatch: {source.get('repository')!r} != {expected_repo!r}")
+    if source.get("commit") != expected_sha:
+        fail(f"source.commit mismatch: {source.get('commit')!r} != {expected_sha!r}")
+    for key in ("runtime_run_id", "runtime_run_attempt"):
+        val = str(source.get(key, ""))
+        if not POS_INT.fullmatch(val):
+            fail(f"invalid source.{key}: {source.get(key)!r}")
+
+    if str(preparation.get("run_id", "")) != expected_prepare_run_id:
+        fail(f"preparation.run_id mismatch: {preparation.get('run_id')!r} != {expected_prepare_run_id!r}")
+    if not POS_INT.fullmatch(str(preparation.get("run_attempt", ""))):
+        fail(f"invalid preparation.run_attempt: {preparation.get('run_attempt')!r}")
+    if not HEX40.fullmatch(str(preparation.get("workflow_commit", ""))):
+        fail(f"invalid preparation.workflow_commit: {preparation.get('workflow_commit')!r}")
+
+    public_dir = artifact_dir / "public"
+    if public_dir.is_symlink() or not public_dir.is_dir():
+        fail("missing regular public/ directory in artifact")
+
+    actual_files: dict[str, Path] = {}
+    for path in sorted(public_dir.rglob("*")):
+        rel = path.relative_to(public_dir)
+        rel_posix = rel.as_posix()
+        mode = path.lstat().st_mode
+        if any(part.startswith(".") for part in rel.parts) and rel_posix != ".htaccess":
+            fail(f"unexpected hidden path in artifact public/: {rel_posix}")
+        if stat.S_ISREG(mode):
+            actual_files[rel_posix] = path
+        elif not stat.S_ISDIR(mode):
+            fail(f"non-regular entry in artifact public/: {rel_posix}")
+
+    manifest_map: dict[str, dict] = {}
+    for entry in manifest_files:
+        if not isinstance(entry, dict):
+            fail("manifest entry must be an object")
+        rel_posix = entry.get("path")
+        if not isinstance(rel_posix, str) or not rel_posix or rel_posix.startswith("/"):
+            fail(f"invalid manifest file path: {rel_posix!r}")
+        rel_parts = Path(rel_posix).parts
+        if ".." in rel_parts or "." in rel_parts:
+            fail(f"unsafe manifest file path: {rel_posix!r}")
+        if rel_posix in manifest_map:
+            fail(f"duplicate manifest entry: {rel_posix}")
+        if not isinstance(entry.get("bytes"), int) or entry["bytes"] < 0:
+            fail(f"invalid byte count for {rel_posix}")
+        sha = entry.get("sha256")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            fail(f"invalid sha256 for {rel_posix}")
+        manifest_map[rel_posix] = entry
+
+    actual_set = set(actual_files.keys())
+    manifest_set = set(manifest_map.keys())
+    if actual_set != manifest_set:
+        extra = sorted(actual_set - manifest_set)
+        missing = sorted(manifest_set - actual_set)
+        fail(f"public/ file set does not match build-provenance.json (missing={missing}, extra={extra})")
+
+    for rel_posix, entry in sorted(manifest_map.items()):
+        data = actual_files[rel_posix].read_bytes()
+        if len(data) != entry["bytes"]:
+            fail(f"byte length mismatch for {rel_posix}: {len(data)} != {entry['bytes']}")
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != entry["sha256"]:
+            fail(f"sha256 mismatch for {rel_posix}: {digest} != {entry['sha256']}")
+
+    for req in REQUIRED_FILES:
+        if req not in actual_files or actual_files[req].stat().st_size == 0:
+            fail(f"required release file missing or empty: {req}")
+
+    js_assets = [p for p in actual_files if p.startswith("assets/") and p.endswith(".js") and actual_files[p].stat().st_size > 0]
+    if not js_assets:
+        fail("artifact public/assets/ contains no non-empty JS assets")
+
+    index_html = actual_files["index.html"].read_text(encoding="utf-8")
+    if 'http-equiv="Content-Security-Policy"' not in index_html:
+        fail("public/index.html is missing Vite embedded Content-Security-Policy meta tag")
+    for ref in sorted(set(ASSET_REF.findall(index_html))):
+        rel_ref = ref.lstrip("/")
+        if rel_ref not in actual_files:
+            fail(f"public/index.html references missing asset: {ref}")
+
+    htaccess = actual_files[".htaccess"].read_text(encoding="utf-8")
+    if 'Header always set Content-Security-Policy "frame-ancestors \'none\'"' not in htaccess:
+        fail("public/.htaccess is missing header-only Content-Security-Policy: frame-ancestors 'none'")
+    if "RewriteRule ^(api|controls|webhooks)(/|$) - [R=404,L]" not in htaccess:
+        fail("public/.htaccess is missing backend 404 isolation rule")
+
+    try:
+        version = json.loads(actual_files["version.json"].read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        fail(f"public/version.json is invalid JSON: {exc}")
+    if version.get("app") != "pick-your-ai-leaderboard":
+        fail(f"public/version.json unexpected app: {version.get('app')!r}")
+    if version.get("commit") != expected_sha:
+        fail(f"public/version.json commit mismatch: {version.get('commit')!r} != {expected_sha!r}")
+    for key in ("builtAt", "version"):
+        if not isinstance(version.get(key), str) or not version[key].strip():
+            fail(f"public/version.json missing {key}")
+
+    try:
+        program_dir = json.loads(actual_files["program-directory.json"].read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        fail(f"public/program-directory.json is invalid JSON: {exc}")
+    if program_dir.get("schemaVersion") != "program-directory/v1":
+        fail(f"public/program-directory.json unexpected schemaVersion: {program_dir.get('schemaVersion')!r}")
+    if not isinstance(program_dir.get("programs"), list) or not program_dir["programs"]:
+        fail("public/program-directory.json has no programs")
+
+    return {
+        "files": len(actual_files),
+        "commit": expected_sha,
+        "prepare_run_id": expected_prepare_run_id,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--artifact-dir", required=True, type=Path)
+    parser.add_argument("--expected-repo", required=True)
+    parser.add_argument("--expected-sha", required=True)
+    parser.add_argument("--expected-prepare-run-id", required=True)
+    args = parser.parse_args(argv)
+
+    summary = verify_artifact(
+        artifact_dir=args.artifact_dir,
+        expected_repo=args.expected_repo,
+        expected_sha=args.expected_sha,
+        expected_prepare_run_id=args.expected_prepare_run_id,
+    )
+    print(
+        f"Verified {summary['files']} release files for commit {summary['commit']} "
+        f"(prepare run {summary['prepare_run_id']})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
