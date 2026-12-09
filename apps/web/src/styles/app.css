@@ -857,7 +857,7 @@ tbody th {
   flex-direction: column;
   background: var(--color-surface);
   border-left: 1px solid var(--color-border-strong);
-  box-shadow: -8px 0 32px rgb(2 6 23 / 0.18);
+  box-shadow: -8px 0 32px rgb(0 0 0 / 0.18);
 }
 .drawer-header {
   display: flex;
@@ -884,7 +884,7 @@ tbody th {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(2 6 23 / 0.5);
+  background: rgb(0 0 0 / 0.5);
   z-index: 40;
 }
 @media (max-width: 1023px) {
