@@ -1,0 +1,70 @@
+# Single-instance systemd unit for the Pick Your AI Leaderboard Node.js 24 backend runtime.
+# Install at: /etc/systemd/system/leaderboard-runtime.service
+#
+# CRITICAL INVARIANTS (docs/hosting-architecture.md):
+#   - NEVER convert this into a multi-instance (@) template unit or run >1 replica.
+#     apps/controls/src/store.mjs uses synchronous node:sqlite transactions and
+#     packages/github/src/checkpoints.ts uses in-process checkpoint locks.
+#   - ExecStart invokes the reviewed protected host module tracked in issue #48
+#     (docs/worker-entrypoint.md), NEVER `npm run dev:*`.
+#   - Tune TimeoutStopSec against measured staging drain evidence before production cutover.
+
+[Unit]
+Description=Pick Your AI Leaderboard Single-Instance Backend Runtime (Node.js 24)
+Documentation=https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/blob/main/docs/hosting-architecture.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=leaderboard
+Group=leaderboard
+WorkingDirectory=/opt/leaderboard/current
+EnvironmentFile=/etc/leaderboard/runtime.env
+
+# Reviewed immutable release artifact under /opt/leaderboard/current (read-only to service user).
+# Protected host module implementation is tracked under issue #48.
+ExecStart=/usr/bin/node /opt/leaderboard/current/apps/worker/dist/index.js --host /opt/leaderboard/current/host/protected-host.mjs --interval-ms 60000
+
+# Bounded graceful shutdown: SIGTERM initiates admission stop + in-flight batch drain.
+# Do NOT lower TimeoutStopSec below measured drain latency; never kill mid-SQLite-transaction.
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=90s
+Restart=on-failure
+RestartSec=5s
+
+# Filesystem & privilege hardening:
+#   - /opt/leaderboard is strictly read-only to the runtime
+#   - /var/lib/leaderboard is the sole writable private persistent state tree
+#   - /etc/leaderboard/tls and /etc/leaderboard/nginx-origin-secret.conf remain root-only (0700/0600)
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/leaderboard /etc/leaderboard/ca-certificate.crt
+ReadWritePaths=/var/lib/leaderboard
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+# Node.js V8 JIT requires RWX memory pages; keep MemoryDenyWriteExecute disabled
+MemoryDenyWriteExecute=false
+
+# Bound open file descriptors while avoiding unbounded resource growth
+LimitNOFILE=4096
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=leaderboard-runtime
+
+[Install]
+WantedBy=multi-user.target
