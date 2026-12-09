@@ -136,11 +136,11 @@ and [infra/hosting/systemd/leaderboard-runtime.service](../infra/hosting/systemd
 | Path | Mode | Owner | Purpose and recovery rule |
 | --- | --- | --- | --- |
 | `/opt/leaderboard/` | `0755` | `root:root` | Immutable read-only release artifacts (`releases/<sha>`, `current` symlink) mounted read-only to the `leaderboard` service user; strictly separate from `/var/lib/leaderboard` |
-| `/var/lib/leaderboard/` | `0750` | `leaderboard:leaderboard` | Private persistent state parent directory (never shared with `/opt/leaderboard` or public web roots) |
-| `/var/lib/leaderboard/controls/` | `0700` | `leaderboard:leaderboard` | `node:sqlite` database (`controls.sqlite`, mode **`0600`**) and journals; back up consistently with PostgreSQL and restore suppression/correction authority before opening readers |
+| `/var/lib/leaderboard/` | `0750` | `root:leaderboard` | Root-owned private persistent state parent directory (prevents `leaderboard` from swapping child directories; never shared with `/opt/leaderboard` or public web roots) |
+| `/var/lib/leaderboard/controls/` | `0700` | `leaderboard:leaderboard` | `node:sqlite` database (`controls.sqlite`, mode **`0600`**) and journals/WAL/SHM (`0600`); back up consistently with PostgreSQL and restore suppression/correction authority before opening readers |
 | `/var/lib/leaderboard/checkpoints/` | `0700` | `leaderboard:leaderboard` | Collector checkpoint payloads; preserve acknowledged progress across restarts and apply the approved payload retention policy |
 | `/var/lib/leaderboard/checkpoint-authority/` | `0700` | `leaderboard:leaderboard` | Repository-retirement tombstones; a private sibling **strictly outside** the `/var/lib/leaderboard/checkpoints/` payload namespace, retained independently of cache expiry or payload restoration |
-| `/etc/leaderboard/` | `0750` | `root:leaderboard` | Root-managed runtime environment (`runtime.env` `0640 root:leaderboard`), Managed PostgreSQL CA (`ca-certificate.crt` `0644 root:leaderboard`), and root-only nginx TLS/origin-secret files (`tls/` `0700 root:root`, `nginx-origin-secret.conf` `0600 root:root`) |
+| `/etc/leaderboard/` | `0750` | `root:leaderboard` | Root-managed runtime environment (`runtime.env` `0640 root:leaderboard`), Managed PostgreSQL CA (`ca-certificate.crt` `0644 root:leaderboard`), GitHub App key (`github-app.pem` `0640 root:leaderboard`), and root-only nginx/backup secrets (`tls/` `0700`, `backup/` `0700`, `nginx-origin-secret.conf` `0600` — hidden via systemd `InaccessiblePaths`) |
 
 Every client and restart must use the same authority directory. Restoring older
 checkpoint payloads must never replace current retirement authority with an
@@ -164,9 +164,11 @@ map at `/etc/leaderboard/nginx-origin-secret.conf` (mode `0600`, templated by
   `X-Edge-Origin-Secret` with HTTP `403` before route matching, and strips
   `X-Edge-Origin-Secret` (`proxy_set_header X-Edge-Origin-Secret ""`) before
   forwarding to loopback so the shared secret never reaches Node.js logs.
+  Enabling Cloudflare Authenticated Origin Pulls (mTLS) is a tracked
+  pre-production hardening gate (`#42`) alongside `X-Edge-Origin-Secret`.
 - **Route isolation to loopback listeners:**
   - `= /api/v1/updates` → `http://127.0.0.1:3001` (`GET` only, `proxy_buffering off`,
-    `proxy_cache off`, `gzip off`, `proxy_read_timeout 3600s`,
+    `proxy_cache off`, `proxy_hide_header` dedup, `proxy_read_timeout 3600s`,
     `X-Accel-Buffering: no`, `Cache-Control: no-store`) so SSE frames stream
     unbuffered.
   - `= /api/v1` and `^~ /api/v1/` → `http://127.0.0.1:3001` (`GET`/`HEAD` only,
@@ -177,17 +179,23 @@ map at `/etc/leaderboard/nginx-origin-secret.conf` (mode `0600`, templated by
     `proxy_cache off`) preserving `Cookie` (`__Host-controls_session`,
     `__Host-controls_login`), `Set-Cookie`, `Origin`, `X-CSRF-Token`, and OAuth
     `302` `Location` headers verbatim.
-  - `= /webhooks/github` → `http://127.0.0.1:3003` (`POST` only,
-    `client_max_body_size 1m`, `proxy_request_buffering off`,
-    `proxy_buffering off`, `proxy_cache off`) forwarding the exact unmodified
-    raw request bytes and `X-GitHub-Delivery`, `X-GitHub-Event`,
-    `X-Hub-Signature-256`, and `Content-Type` headers.
+  - `= /webhooks/github` → `http://127.0.0.1:3003` (`POST` only, rejects query
+    strings with `404` and `Content-Encoding` with `415`, `client_max_body_size 1m`,
+    `proxy_request_buffering off`, `proxy_buffering off`, `proxy_cache off`,
+    `Connection: close`) forwarding the exact unmodified raw request bytes and
+    `X-GitHub-Delivery`, `X-GitHub-Event`, `X-Hub-Signature-256`, and
+    `Content-Type` headers.
   - Default `location / { return 404; }` rejects all other paths (including
     `/healthz`, which is probed locally on `http://127.0.0.1:3001/healthz` only).
-- **Hardening:** `server_tokens off`, `merge_slashes off`,
-  `large_client_header_buffers 4 64k`, and PII-safe access logging (`$uri` only,
-  never `$request_uri`, `$args`, `$query_string`, `Cookie`, or
-  `X-Edge-Origin-Secret`).
+- **Hardening:** `server_tokens off`, `merge_slashes off`, server-level
+  `gzip off` (prevents BREACH on `/controls/session` CSRF tokens and preserves
+  strong ETags on `/api/v1/*`), `keepalive_timeout 4s` on `public`/`controls`
+  upstreams (strictly under Node's 5s `keepAliveTimeout` to prevent `POST`
+  `502` races), `map_hash_bucket_size 128`, `large_client_header_buffers 4 64k`,
+  RFC 9110 `Allow` + `Cache-Control: no-store` headers on `405` responses,
+  PII-safe access logging (`$uri` only, never query strings, `Cookie`, or
+  `X-Edge-Origin-Secret`), and restricted local retention (`0640 root:adm`,
+  never shipped unredacted) for `error_log`.
 
 ### Managed PostgreSQL 17 isolation and limits
 
@@ -199,17 +207,20 @@ Provisioned per environment via
   the regional default VPC across environments.
 - **Database trusted sources:** `digitalocean_database_firewall` restricts
   cluster access strictly to that environment's single backend Droplet ID (plus
-  any explicitly approved maintenance CIDR during scheduled windows; never
+  any explicitly approved maintenance IPv4 CIDR during scheduled windows; never
   `0.0.0.0/0` or account-wide access).
 - **Authenticated TLS (`verify-full`):** Every runtime and migration connection
   uses the private VPC database hostname with `sslmode=verify-full` and the
   provider CA bundle installed at `/etc/leaderboard/ca-certificate.crt`
   (`PGSSLROOTCERT=/etc/leaderboard/ca-certificate.crt`). Never disable TLS
   certificate or hostname verification.
-- **Least-privilege role:** Run the application under a dedicated non-superuser
-  role (`leaderboard_app_<env>`) scoped strictly to `leaderboard_<env>`; keep
-  managed admin (`doadmin`) credentials outside `runtime.env` and verify every
-  migration works without superuser privileges.
+- **Least-privilege roles & schemas:** Application tables live in dedicated
+  `leaderboard_ingestion` and `leaderboard_pipeline` schemas (never `public`).
+  Separate a non-superuser schema-owner/migrator role
+  (`leaderboard_migrator_<env>`, used strictly during stopped-runtime VM
+  migrations) from the non-superuser DML-only runtime role
+  (`leaderboard_app_<env>`, zero DDL/`DROP`/`ALTER` rights at runtime), keeping
+  managed admin (`doadmin`) and migrator credentials outside `runtime.env`.
 - **Connection pool cap `<= 16`:** DigitalOcean's Basic `db-s-1vcpu-1gb` plan
   provides [22 available backend connections](https://docs.digitalocean.com/products/databases/postgresql/details/limits/).
   Cap combined application pool maxima at **`PG_POOL_MAX=16`** across all

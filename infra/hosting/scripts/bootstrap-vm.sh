@@ -6,14 +6,22 @@
 #   /opt/leaderboard/releases/                0755 root:root               (immutable release versions)
 #   /etc/leaderboard/                         0750 root:leaderboard        (runtime config + Managed PG CA bundle)
 #   /etc/leaderboard/tls/                     0700 root:root               (nginx Origin CA cert/key; unreadable by Node)
-#   /var/lib/leaderboard/                     0750 leaderboard:leaderboard (private persistent state parent)
-#   /var/lib/leaderboard/controls/            0700 leaderboard:leaderboard (node:sqlite dir; *.sqlite/*.db mode 0600)
+#   /etc/leaderboard/backup/                  0700 root:root               (offline backup encryption key; unreadable by Node)
+#   /var/lib/leaderboard/                     0750 root:leaderboard        (root-owned parent prevents child symlink swap)
+#   /var/lib/leaderboard/controls/            0700 leaderboard:leaderboard (node:sqlite dir; *.sqlite/*.db + journals/WAL/SHM mode 0600)
 #   /var/lib/leaderboard/checkpoints/         0700 leaderboard:leaderboard (collector checkpoint payloads)
 #   /var/lib/leaderboard/checkpoint-authority/ 0700 leaderboard:leaderboard (retirement tombstones; strictly disjoint from checkpoints)
 #
+# Security design:
+#   - /var/lib/leaderboard is owned by root:leaderboard (0750) so the leaderboard service user
+#     cannot rename/replace its controls/, checkpoints/, or checkpoint-authority/ children.
+#   - Files inside leaderboard-owned /var/lib/leaderboard/controls/ are inspected and chmod/chown'd
+#     atomically via O_NOFOLLOW directory-anchored file descriptors (plus st_nlink == 1 verification),
+#     eliminating symlink/hardlink TOCTOU privilege-escalation races when re-run as root.
+#
 # Usage:
 #   sudo bash infra/hosting/scripts/bootstrap-vm.sh          # create/harden layout
-#   sudo bash infra/hosting/scripts/bootstrap-vm.sh --check  # verify layout without modifying
+#   sudo bash infra/hosting/scripts/bootstrap-vm.sh --check  # verify modes, ownership, and invariants
 #
 # Testing overrides (for unprivileged automated tests only):
 #   ROOT_PREFIX=/tmp/mock-root SKIP_CHOWN=1 bash infra/hosting/scripts/bootstrap-vm.sh
@@ -39,6 +47,7 @@ OPT_ROOT="${ROOT_PREFIX}/opt/leaderboard"
 OPT_RELEASES="${OPT_ROOT}/releases"
 ETC_ROOT="${ROOT_PREFIX}/etc/leaderboard"
 ETC_TLS="${ETC_ROOT}/tls"
+ETC_BACKUP="${ETC_ROOT}/backup"
 STATE_ROOT="${ROOT_PREFIX}/var/lib/leaderboard"
 CONTROLS_DIR="${STATE_ROOT}/controls"
 CHECKPOINTS_DIR="${STATE_ROOT}/checkpoints"
@@ -47,18 +56,6 @@ AUTHORITY_DIR="${STATE_ROOT}/checkpoint-authority"
 die() {
   echo "ERROR: $*" >&2
   exit 1
-}
-
-reject_symlink() {
-  local path="$1"
-  if [ -L "$path" ]; then
-    die "Refusing symlink at managed path: $path"
-  fi
-}
-
-stat_mode() {
-  local path="$1"
-  stat -c '%a' "$path"
 }
 
 ensure_service_account() {
@@ -80,147 +77,251 @@ ensure_service_account() {
   fi
 }
 
-ensure_dir() {
-  local path="$1"
-  local mode="$2"
-  local owner="$3"
-  local group="$4"
-
-  reject_symlink "$path"
-
-  if [ "$CHECK_ONLY" = "1" ]; then
-    [ -d "$path" ] || die "Missing required directory: $path"
-    local actual_mode
-    actual_mode="$(stat_mode "$path")"
-    [ "$actual_mode" = "$mode" ] || die "Directory $path has mode $actual_mode (expected $mode)"
-    return 0
-  fi
-
-  if [ ! -e "$path" ]; then
-    mkdir -p "$path"
-  elif [ ! -d "$path" ]; then
-    die "Managed path exists and is not a directory: $path"
-  fi
-
-  reject_symlink "$path"
-  chmod "$mode" "$path"
-  if [ "$SKIP_CHOWN" != "1" ]; then
-    chown "${owner}:${group}" "$path"
-  fi
-}
-
-verify_disjoint_authority() {
-  local real_checkpoints real_authority real_opt real_state
-  real_checkpoints="$(realpath "$CHECKPOINTS_DIR")"
-  real_authority="$(realpath "$AUTHORITY_DIR")"
-  real_opt="$(realpath "$OPT_ROOT")"
-  real_state="$(realpath "$STATE_ROOT")"
-
-  if [ "$real_checkpoints" = "$real_authority" ]; then
-    die "checkpoint-authority must not equal checkpoints directory"
-  fi
-  case "$real_authority" in
-    "${real_checkpoints}/"*) die "checkpoint-authority must be strictly outside checkpoints namespace" ;;
-  esac
-  case "$real_checkpoints" in
-    "${real_authority}/"*) die "checkpoints must not be nested inside checkpoint-authority" ;;
-  esac
-  if [ "$real_opt" = "$real_state" ]; then
-    die "/opt/leaderboard must be separate from /var/lib/leaderboard"
-  fi
-  case "$real_state" in
-    "${real_opt}/"*) die "/var/lib/leaderboard must not be nested inside /opt/leaderboard" ;;
-  esac
-  case "$real_opt" in
-    "${real_state}/"*) die "/opt/leaderboard must not be nested inside /var/lib/leaderboard" ;;
-  esac
-}
-
-harden_controls_sqlite_files() {
-  local entry name actual_mode
-  shopt -s nullglob
-  for entry in "${CONTROLS_DIR}"/*.sqlite "${CONTROLS_DIR}"/*.db; do
-    reject_symlink "$entry"
-    [ -f "$entry" ] || die "Expected regular file for SQLite database: $entry"
-    if [ "$CHECK_ONLY" = "1" ]; then
-      actual_mode="$(stat_mode "$entry")"
-      [ "$actual_mode" = "600" ] || die "SQLite database $entry has mode $actual_mode (expected 600)"
-    else
-      chmod 0600 "$entry"
-      if [ "$SKIP_CHOWN" != "1" ]; then
-        chown "${SERVICE_USER}:${SERVICE_GROUP}" "$entry"
-      fi
-    fi
-  done
-  shopt -u nullglob
-}
-
-harden_optional_etc_files() {
-  local env_file="${ETC_ROOT}/runtime.env"
-  local secret_file="${ETC_ROOT}/nginx-origin-secret.conf"
-  local ca_file="${ETC_ROOT}/ca-certificate.crt"
-  local key_file="${ETC_TLS}/origin-key.pem"
-  local actual_mode
-
-  for f in "$env_file" "$secret_file" "$ca_file" "$key_file"; do
-    if [ -L "$f" ]; then
-      die "Refusing symlink at secret/config path: $f"
-    fi
-  done
-
-  if [ -f "$env_file" ]; then
-    if [ "$CHECK_ONLY" = "1" ]; then
-      actual_mode="$(stat_mode "$env_file")"
-      [ "$actual_mode" = "640" ] || die "$env_file has mode $actual_mode (expected 640)"
-    else
-      chmod 0640 "$env_file"
-      [ "$SKIP_CHOWN" = "1" ] || chown "root:${SERVICE_GROUP}" "$env_file"
-    fi
-  fi
-
-  if [ -f "$secret_file" ]; then
-    if [ "$CHECK_ONLY" = "1" ]; then
-      actual_mode="$(stat_mode "$secret_file")"
-      [ "$actual_mode" = "600" ] || die "$secret_file has mode $actual_mode (expected 600)"
-    else
-      chmod 0600 "$secret_file"
-      [ "$SKIP_CHOWN" = "1" ] || chown "root:root" "$secret_file"
-    fi
-  fi
-
-  if [ -f "$key_file" ]; then
-    if [ "$CHECK_ONLY" = "1" ]; then
-      actual_mode="$(stat_mode "$key_file")"
-      [ "$actual_mode" = "600" ] || die "$key_file has mode $actual_mode (expected 600)"
-    else
-      chmod 0600 "$key_file"
-      [ "$SKIP_CHOWN" = "1" ] || chown "root:root" "$key_file"
-    fi
-  fi
-}
-
 ensure_service_account
 
-# Immutable executable artifact tree (read-only to service user)
-ensure_dir "$OPT_ROOT" "755" "root" "root"
-ensure_dir "$OPT_RELEASES" "755" "root" "root"
+# Use Python's O_NOFOLLOW + dir_fd + fchmod/fchown primitives so every directory and file
+# check/hardening step is immune to symlink/hardlink TOCTOU races and verifies both mode
+# and owner:group when SKIP_CHOWN=0.
+python3 - \
+  "$CHECK_ONLY" "$SKIP_CHOWN" "$SERVICE_USER" "$SERVICE_GROUP" \
+  "$OPT_ROOT" "$OPT_RELEASES" "$ETC_ROOT" "$ETC_TLS" "$ETC_BACKUP" \
+  "$STATE_ROOT" "$CONTROLS_DIR" "$CHECKPOINTS_DIR" "$AUTHORITY_DIR" <<'PYEOF'
+import errno
+import fnmatch
+import grp
+import os
+import pathlib
+import pwd
+import stat
+import sys
 
-# Root-managed runtime config and TLS credentials
-ensure_dir "$ETC_ROOT" "750" "root" "$SERVICE_GROUP"
-ensure_dir "$ETC_TLS" "700" "root" "root"
+(
+    check_only_raw,
+    skip_chown_raw,
+    service_user,
+    service_group,
+    opt_root,
+    opt_releases,
+    etc_root,
+    etc_tls,
+    etc_backup,
+    state_root,
+    controls_dir,
+    checkpoints_dir,
+    authority_dir,
+) = sys.argv[1:]
 
-# Private mutable backend state (strictly separate from /opt/leaderboard)
-ensure_dir "$STATE_ROOT" "750" "$SERVICE_USER" "$SERVICE_GROUP"
-ensure_dir "$CONTROLS_DIR" "700" "$SERVICE_USER" "$SERVICE_GROUP"
-ensure_dir "$CHECKPOINTS_DIR" "700" "$SERVICE_USER" "$SERVICE_GROUP"
-ensure_dir "$AUTHORITY_DIR" "700" "$SERVICE_USER" "$SERVICE_GROUP"
+check_only = check_only_raw == "1"
+skip_chown = skip_chown_raw == "1"
 
-verify_disjoint_authority
-harden_controls_sqlite_files
-harden_optional_etc_files
 
-if [ "$CHECK_ONLY" = "1" ]; then
-  echo "OK: backend VM directory layout and permissions verified."
-else
-  echo "OK: backend VM directory layout and permissions configured."
-fi
+def die(msg: str) -> None:
+    print(f"ERROR: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def resolve_ids(owner: str, group: str) -> tuple[int, int]:
+    try:
+        uid = pwd.getpwnam(owner).pw_uid
+    except KeyError:
+        die(f"Unknown system user: {owner}")
+    try:
+        gid = grp.getgrnam(group).gr_gid
+    except KeyError:
+        die(f"Unknown system group: {group}")
+    return uid, gid
+
+
+def check_owner(st: os.stat_result, owner: str, group: str, label: str) -> None:
+    if skip_chown:
+        return
+    uid, gid = resolve_ids(owner, group)
+    if st.st_uid != uid or st.st_gid != gid:
+        try:
+            actual_u = pwd.getpwuid(st.st_uid).pw_name
+        except KeyError:
+            actual_u = str(st.st_uid)
+        try:
+            actual_g = grp.getgrgid(st.st_gid).gr_name
+        except KeyError:
+            actual_g = str(st.st_gid)
+        die(f"{label} has owner {actual_u}:{actual_g} (expected {owner}:{group})")
+
+
+def ensure_dir(path_str: str, mode: int, owner: str, group: str) -> None:
+    path = pathlib.Path(path_str)
+    if path.is_symlink():
+        die(f"Refusing symlink at managed path: {path_str}")
+
+    if not check_only:
+        # Ensure non-symlink parent directories exist before opening with O_NOFOLLOW
+        parent = path.parent
+        if not parent.exists():
+            parent.mkdir(parents=True, mode=0o755, exist_ok=True)
+        try:
+            os.mkdir(path_str, mode)
+        except FileExistsError:
+            pass
+
+    try:
+        fd = os.open(path_str, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            die(f"Refusing symlink at managed path: {path_str}")
+        if exc.errno == errno.ENOTDIR:
+            die(f"Managed path exists and is not a directory: {path_str}")
+        if exc.errno == errno.ENOENT:
+            die(f"Missing required directory: {path_str}")
+        die(f"Cannot open managed directory {path_str}: {exc}")
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            die(f"Managed path is not a directory: {path_str}")
+        if check_only:
+            actual_mode = stat.S_IMODE(st.st_mode)
+            if actual_mode != mode:
+                die(f"Directory {path_str} has mode {oct(actual_mode)[2:]} (expected {oct(mode)[2:]})")
+            check_owner(st, owner, group, f"Directory {path_str}")
+        else:
+            os.fchmod(fd, mode)
+            if not skip_chown:
+                uid, gid = resolve_ids(owner, group)
+                os.fchown(fd, uid, gid)
+    finally:
+        os.close(fd)
+
+
+def verify_disjoint() -> None:
+    real_checkpoints = pathlib.Path(checkpoints_dir).resolve(strict=True)
+    real_authority = pathlib.Path(authority_dir).resolve(strict=True)
+    real_opt = pathlib.Path(opt_root).resolve(strict=True)
+    real_state = pathlib.Path(state_root).resolve(strict=True)
+
+    if real_checkpoints == real_authority:
+        die("checkpoint-authority must not equal checkpoints directory")
+    if real_authority.is_relative_to(real_checkpoints):
+        die("checkpoint-authority must be strictly outside checkpoints namespace")
+    if real_checkpoints.is_relative_to(real_authority):
+        die("checkpoints must not be nested inside checkpoint-authority")
+    if real_opt == real_state:
+        die("/opt/leaderboard must be separate from /var/lib/leaderboard")
+    if real_state.is_relative_to(real_opt) or real_opt.is_relative_to(real_state):
+        die("/opt/leaderboard and /var/lib/leaderboard must not be nested")
+
+
+def open_regular_nofollow(dir_fd: int, name: str, full_label: str) -> int:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            die(f"Refusing symlink at managed file: {full_label}")
+        die(f"Cannot open managed file {full_label}: {exc}")
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        die(f"Expected regular file at managed path: {full_label}")
+    if st.st_nlink != 1:
+        os.close(fd)
+        die(f"Refusing hardlinked file (nlink={st.st_nlink}) at managed path: {full_label}")
+    return fd
+
+
+def harden_controls_sqlite_files() -> None:
+    patterns = (
+        "*.sqlite",
+        "*.sqlite-journal",
+        "*.sqlite-wal",
+        "*.sqlite-shm",
+        "*.db",
+        "*.db-journal",
+        "*.db-wal",
+        "*.db-shm",
+    )
+    dir_fd = os.open(controls_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        entries = sorted(os.listdir(dir_fd))
+        for name in entries:
+            if not any(fnmatch.fnmatchcase(name, pat) for pat in patterns):
+                continue
+            full_label = os.path.join(controls_dir, name)
+            fd = open_regular_nofollow(dir_fd, name, full_label)
+            try:
+                st = os.fstat(fd)
+                if check_only:
+                    actual_mode = stat.S_IMODE(st.st_mode)
+                    if actual_mode != 0o600:
+                        die(f"SQLite file {full_label} has mode {oct(actual_mode)[2:]} (expected 600)")
+                    check_owner(st, service_user, service_group, f"SQLite file {full_label}")
+                else:
+                    os.fchmod(fd, 0o600)
+                    if not skip_chown:
+                        uid, gid = resolve_ids(service_user, service_group)
+                        os.fchown(fd, uid, gid)
+            finally:
+                os.close(fd)
+    finally:
+        os.close(dir_fd)
+
+
+def harden_optional_file(parent_dir: str, name: str, mode: int, owner: str, group: str) -> None:
+    dir_fd = os.open(parent_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        full_label = os.path.join(parent_dir, name)
+        try:
+            lst = os.lstat(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(lst.st_mode):
+            die(f"Refusing symlink at secret/config path: {full_label}")
+        fd = open_regular_nofollow(dir_fd, name, full_label)
+        try:
+            st = os.fstat(fd)
+            if check_only:
+                actual_mode = stat.S_IMODE(st.st_mode)
+                if actual_mode != mode:
+                    die(f"{full_label} has mode {oct(actual_mode)[2:]} (expected {oct(mode)[2:]})")
+                check_owner(st, owner, group, full_label)
+            else:
+                os.fchmod(fd, mode)
+                if not skip_chown:
+                    uid, gid = resolve_ids(owner, group)
+                    os.fchown(fd, uid, gid)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+
+
+# 1. Immutable executable artifact tree (read-only to service user)
+ensure_dir(opt_root, 0o755, "root", "root")
+ensure_dir(opt_releases, 0o755, "root", "root")
+
+# 2. Root-managed runtime config, TLS credentials, and offline backup key
+ensure_dir(etc_root, 0o750, "root", service_group)
+ensure_dir(etc_tls, 0o700, "root", "root")
+ensure_dir(etc_backup, 0o700, "root", "root")
+
+# 3. Private mutable backend state: parent is root:leaderboard so service user cannot swap child dirs
+ensure_dir(state_root, 0o750, "root", service_group)
+ensure_dir(controls_dir, 0o700, service_user, service_group)
+ensure_dir(checkpoints_dir, 0o700, service_user, service_group)
+ensure_dir(authority_dir, 0o700, service_user, service_group)
+
+# 4. Invariant verification and file hardening
+verify_disjoint()
+harden_controls_sqlite_files()
+
+harden_optional_file(etc_root, "runtime.env", 0o640, "root", service_group)
+harden_optional_file(etc_root, "ca-certificate.crt", 0o644, "root", service_group)
+harden_optional_file(etc_root, "github-app.pem", 0o640, "root", service_group)
+harden_optional_file(etc_root, "nginx-origin-secret.conf", 0o600, "root", "root")
+harden_optional_file(etc_tls, "origin-cert.pem", 0o644, "root", "root")
+harden_optional_file(etc_tls, "origin-key.pem", 0o600, "root", "root")
+harden_optional_file(etc_backup, "backup-key.bin", 0o600, "root", "root")
+
+if check_only:
+    print("OK: backend VM directory layout, ownership, and permissions verified.")
+else:
+    print("OK: backend VM directory layout, ownership, and permissions configured.")
+PYEOF

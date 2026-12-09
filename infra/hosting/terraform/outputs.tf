@@ -13,8 +13,13 @@ output "droplet_id" {
 }
 
 output "droplet_ipv4_public" {
-  description = "Backend Droplet public IPv4 (point private BACKEND_ORIGIN DNS-only record here)."
+  description = "Backend Droplet public IPv4 (point private BACKEND_ORIGIN DNS-only A record here)."
   value       = digitalocean_droplet.backend.ipv4_address
+}
+
+output "droplet_ipv6_public" {
+  description = "Backend Droplet public IPv6 (point private BACKEND_ORIGIN DNS-only AAAA record here)."
+  value       = digitalocean_droplet.backend.ipv6_address
 }
 
 output "droplet_ipv4_private" {
@@ -42,7 +47,12 @@ output "postgres_database_name" {
   value       = digitalocean_database_db.app.name
 }
 
+output "postgres_migrator_user" {
+  description = "Non-superuser schema-owner/migrator role used strictly during offline VM migrations."
+  value       = digitalocean_database_user.migrator.name
+}
+
 output "postgres_app_user" {
-  description = "Least-privilege non-superuser application database role name."
+  description = "Least-privilege non-superuser DML-only runtime database role name."
   value       = digitalocean_database_user.app.name
 }

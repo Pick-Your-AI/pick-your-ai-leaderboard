@@ -5,8 +5,13 @@
 #   - NEVER convert this into a multi-instance (@) template unit or run >1 replica.
 #     apps/controls/src/store.mjs uses synchronous node:sqlite transactions and
 #     packages/github/src/checkpoints.ts uses in-process checkpoint locks.
-#   - ExecStart invokes the reviewed protected host module tracked in issue #48
-#     (docs/worker-entrypoint.md), NEVER `npm run dev:*`.
+#   - ExecStart resolves the /opt/leaderboard/current symlink via readlink -f before
+#     exec'ing Node so process.argv[1] always matches Node ESM's canonical import.meta.url,
+#     and invokes the dedicated single-process host server entrypoint tracked in issue #48
+#     (which binds public/controls/webhook loopback listeners via runtime.start() and runs
+#     periodic collection via runtime.run() without tearing down HTTP listeners on a single
+#     transient polling error, unlike apps/worker's bounded exit-on-error CLI).
+#   - NEVER invoke `npm run dev:*` in production.
 #   - Tune TimeoutStopSec against measured staging drain evidence before production cutover.
 
 [Unit]
@@ -22,9 +27,9 @@ Group=leaderboard
 WorkingDirectory=/opt/leaderboard/current
 EnvironmentFile=/etc/leaderboard/runtime.env
 
-# Reviewed immutable release artifact under /opt/leaderboard/current (read-only to service user).
-# Protected host module implementation is tracked under issue #48.
-ExecStart=/usr/bin/node /opt/leaderboard/current/apps/worker/dist/index.js --host /opt/leaderboard/current/host/protected-host.mjs --interval-ms 60000
+# Resolve symlink target before exec so PID 1 of the service is Node running the canonical
+# immutable release path under /opt/leaderboard/releases/<sha>. Entrypoint tracked in #48.
+ExecStart=/bin/sh -c 'rel=$(readlink -f /opt/leaderboard/current) && exec /usr/bin/node "$rel/host/protected-host-server.mjs"'
 
 # Bounded graceful shutdown: SIGTERM initiates admission stop + in-flight batch drain.
 # Do NOT lower TimeoutStopSec below measured drain latency; never kill mid-SQLite-transaction.
@@ -35,16 +40,18 @@ Restart=on-failure
 RestartSec=5s
 
 # Filesystem & privilege hardening:
-#   - /opt/leaderboard is strictly read-only to the runtime
+#   - ProtectSystem=strict mounts the entire filesystem read-only (including /opt/leaderboard
+#     and /etc/leaderboard/ca-certificate.crt without inode-pinning single-file bind mounts)
 #   - /var/lib/leaderboard is the sole writable private persistent state tree
-#   - /etc/leaderboard/tls and /etc/leaderboard/nginx-origin-secret.conf remain root-only (0700/0600)
+#   - /etc/leaderboard/tls, /etc/leaderboard/backup, and /etc/leaderboard/nginx-origin-secret.conf
+#     are hidden at the mount-namespace layer in addition to root-only file permissions
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadOnlyPaths=/opt/leaderboard /etc/leaderboard/ca-certificate.crt
 ReadWritePaths=/var/lib/leaderboard
+InaccessiblePaths=/etc/leaderboard/tls /etc/leaderboard/backup /etc/leaderboard/nginx-origin-secret.conf
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
