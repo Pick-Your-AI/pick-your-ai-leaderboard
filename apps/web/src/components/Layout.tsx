@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useRouter, ScopedLink } from "../lib/router.tsx";
 import { applyThemePreference, readThemePreference, type ThemePreference } from "../lib/theme.ts";
 import { SYNTHETIC_DATASET_ID } from "../data/synthetic.ts";
+import { BrandMark } from "./BrandMark.tsx";
 
 const navigation = [
   { to: "/", label: "Overview", match: (path: string) => path === "/" },
@@ -48,7 +49,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title: 
   const previousPath = useRef(pathname);
 
   useEffect(() => {
-    document.title = `${title} · PickYour.AI Credits (prototype)`;
+    document.title = `${title} · Pick Your AI Credits (prototype)`;
   }, [title]);
 
   // Move focus to the page heading on route change, not on scope changes.
@@ -82,10 +83,8 @@ export function Layout({ children, title }: { children: React.ReactNode; title: 
       <header className="app-header">
         <div className="header-inner">
           <ScopedLink to="/" className="wordmark">
-            <span aria-hidden="true" className="wordmark-mark">
-              ▚
-            </span>{" "}
-            PickYour.AI <span className="wordmark-product">Credits</span>
+            <BrandMark />
+            Pick Your <span className="wordmark-accent">AI</span> <span className="wordmark-product">Credits</span>
           </ScopedLink>
           <nav aria-label="Primary">
             <ul>
