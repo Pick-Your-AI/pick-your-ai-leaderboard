@@ -12,6 +12,8 @@ export const EDGE_ORIGIN_AUTH_HEADER = "x-edge-origin-secret";
 export const DEFAULT_ALLOWED_PUBLIC_HOST = "leaderboard.pickyour.ai";
 export const WEBHOOK_MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 export const CONTROLS_MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
+export const UPSTREAM_TIMEOUT_MS = 30_000;
+const MAX_LOG_PATH_LENGTH = 256;
 
 export type RouteClass = "api" | "sse" | "controls" | "webhook";
 
@@ -21,14 +23,7 @@ export interface EdgeProxyEnv {
   ALLOWED_PUBLIC_HOST?: string;
 }
 
-export interface CloudflareRequestInit extends RequestInit {
-  cf?: {
-    cacheEverything?: boolean;
-    cacheTtl?: number;
-  };
-}
-
-export type FetchLike = (input: string | URL | Request, init?: CloudflareRequestInit) => Promise<Response>;
+export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export interface LogRecord {
   service: "pickyour-leaderboard-edge";
@@ -44,6 +39,7 @@ export interface LogRecord {
 export interface EdgeProxyOptions {
   fetchImpl?: FetchLike;
   log?: (level: "info" | "error", record: LogRecord) => void;
+  upstreamTimeoutMs?: number;
 }
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -56,16 +52,10 @@ const HOP_BY_HOP_HEADERS = new Set([
   "transfer-encoding",
   "upgrade",
   "host",
-  "content-length",
+  "content-encoding",
 ]);
 
-const API_REQUEST_HEADERS = [
-  "accept",
-  "accept-encoding",
-  "if-none-match",
-  "if-modified-since",
-  "user-agent",
-] as const;
+const API_REQUEST_HEADERS = ["accept", "if-none-match", "if-modified-since", "user-agent"] as const;
 
 const SSE_REQUEST_HEADERS = ["accept", "last-event-id", "cache-control", "user-agent"] as const;
 
@@ -91,17 +81,18 @@ const WEBHOOK_REQUEST_HEADERS = [
   "x-github-hook-installation-target-id",
   "x-github-hook-installation-target-type",
   "content-type",
-  "content-encoding",
   "user-agent",
   "accept",
 ] as const;
 
-const CONTROLS_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+const CONTROLS_METHODS = new Set(["GET", "POST"]);
 const API_METHODS = new Set(["GET", "HEAD"]);
-const BODY_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-const DOT_SEGMENT_RE = /(^|\/)(?:\.|%2e|%252e){1,2}(?:\/|$)/i;
-const UNSAFE_PATH_RE = /%5c|\\|%00|\u0000/i;
+const DOT_SEGMENT_RE = /(^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
+const UNSAFE_PATH_RE = /\/\/|%2f|%5c|\\|%25|%0[0-9a-f]|%1[0-9a-f]|%7f|[\u0000-\u001f\u007f]/i;
+const WEBHOOK_CONTENT_TYPE_RE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
+const DNS_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 class ProxyHttpError extends Error {
   readonly status: number;
@@ -144,6 +135,26 @@ function extractRawPath(rawUrl: string): string {
   return cut >= 0 ? pathAndTail.slice(0, cut) : pathAndTail;
 }
 
+function assertSafePath(rawPath: string, pathname: string): void {
+  if (
+    UNSAFE_PATH_RE.test(rawPath) ||
+    UNSAFE_PATH_RE.test(pathname) ||
+    DOT_SEGMENT_RE.test(rawPath) ||
+    DOT_SEGMENT_RE.test(pathname)
+  ) {
+    throw new ProxyHttpError(400, "invalid_route_path");
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    throw new ProxyHttpError(400, "invalid_route_path");
+  }
+  if (UNSAFE_PATH_RE.test(decoded) || DOT_SEGMENT_RE.test(decoded)) {
+    throw new ProxyHttpError(400, "invalid_route_path");
+  }
+}
+
 export function classifyRoute(pathname: string): RouteClass | null {
   if (pathname === "/webhooks/github") return "webhook";
   if (pathname === "/api/v1/updates") return "sse";
@@ -161,6 +172,7 @@ function parseBackendOrigin(raw: string | undefined, allowedHost: string): URL {
   } catch {
     throw new ProxyHttpError(503, "edge_proxy_misconfigured");
   }
+  const hostname = parsed.hostname.toLowerCase();
   if (
     parsed.protocol !== "https:" ||
     parsed.username ||
@@ -168,7 +180,12 @@ function parseBackendOrigin(raw: string | undefined, allowedHost: string): URL {
     parsed.search ||
     parsed.hash ||
     (parsed.pathname !== "/" && parsed.pathname !== "") ||
-    parsed.hostname.toLowerCase() === allowedHost
+    !DNS_HOST_RE.test(hostname) ||
+    IPV4_LITERAL_RE.test(hostname) ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === allowedHost ||
+    hostname === `www.${allowedHost}`
   ) {
     throw new ProxyHttpError(503, "edge_proxy_misconfigured");
   }
@@ -194,6 +211,9 @@ function copyAllowedRequestHeaders(
     const value = source.get(name);
     if (value !== null) out.set(name, value);
   }
+  // Request uncompressed identity bodies from the private backend so Workers never
+  // double-compress responses, SSE frames flush unbuffered, and strong ETags stay intact.
+  out.set("accept-encoding", "identity");
   // Always overwrite origin-authentication and forwarding headers so clients cannot spoof them.
   out.set(EDGE_ORIGIN_AUTH_HEADER, originSecret);
   out.set("x-edge-proxy", "pickyour-leaderboard-edge");
@@ -254,7 +274,23 @@ function getSetCookieHeaders(headers: Headers): string[] {
   return single ? [single] : [];
 }
 
-function buildResponseHeaders(upstreamHeaders: Headers, route: RouteClass): Headers {
+function sanitizeLocationHeader(location: string, backendOrigin: URL, allowedHost: string): string {
+  if (location === backendOrigin.origin) {
+    return `https://${allowedHost}/`;
+  }
+  if (location.startsWith(`${backendOrigin.origin}/`)) {
+    return `https://${allowedHost}${location.slice(backendOrigin.origin.length)}`;
+  }
+  return location;
+}
+
+function buildResponseHeaders(
+  upstreamHeaders: Headers,
+  route: RouteClass,
+  method: string,
+  backendOrigin: URL,
+  allowedHost: string,
+): Headers {
   const connectionTokens = new Set(
     (upstreamHeaders.get("connection") ?? "")
       .split(",")
@@ -267,7 +303,12 @@ function buildResponseHeaders(upstreamHeaders: Headers, route: RouteClass): Head
     const lower = key.toLowerCase();
     if (lower === "set-cookie") continue;
     if (lower === EDGE_ORIGIN_AUTH_HEADER) continue;
+    if (lower === "content-length" && method !== "HEAD") continue;
     if (HOP_BY_HOP_HEADERS.has(lower) || connectionTokens.has(lower)) continue;
+    if (lower === "location") {
+      out.set("location", sanitizeLocationHeader(value, backendOrigin, allowedHost));
+      continue;
+    }
     out.append(key, value);
   }
 
@@ -279,9 +320,7 @@ function buildResponseHeaders(upstreamHeaders: Headers, route: RouteClass): Head
   } else if (route === "webhook") {
     out.set("cache-control", "no-store");
   } else if (route === "sse") {
-    if (!out.has("cache-control")) {
-      out.set("cache-control", "no-cache, no-store, must-revalidate");
-    }
+    out.set("cache-control", "no-store");
     out.set("x-accel-buffering", "no");
   }
 
@@ -292,12 +331,13 @@ function buildResponseHeaders(upstreamHeaders: Headers, route: RouteClass): Head
 }
 
 function hasNullBodyStatus(status: number): boolean {
-  return status === 101 || status === 204 || status === 205 || status === 304;
+  return status === 204 || status === 205 || status === 304;
 }
 
 export function createEdgeProxy(options: EdgeProxyOptions = {}) {
   const fetchImpl: FetchLike = options.fetchImpl ?? ((input, init) => fetch(input, init));
   const log = options.log ?? defaultLog;
+  const upstreamTimeoutMs = options.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
 
   return {
     async fetch(request: Request, env: EdgeProxyEnv): Promise<Response> {
@@ -311,10 +351,11 @@ export function createEdgeProxy(options: EdgeProxyOptions = {}) {
 
       const allowedHost = (env.ALLOWED_PUBLIC_HOST || DEFAULT_ALLOWED_PUBLIC_HOST).trim().toLowerCase();
       const rawPath = extractRawPath(request.url);
-      const safePathForLog = url.pathname;
+      const safePathForLog = url.pathname.slice(0, MAX_LOG_PATH_LENGTH);
 
       try {
-        if (url.protocol !== "https:" || url.hostname.toLowerCase() !== allowedHost) {
+        // Require exact HTTPS default-port host match (reject alternate Cloudflare HTTPS ports like :8443).
+        if (url.protocol !== "https:" || url.host.toLowerCase() !== allowedHost) {
           log("info", {
             service: "pickyour-leaderboard-edge",
             event: "route_rejected",
@@ -327,14 +368,7 @@ export function createEdgeProxy(options: EdgeProxyOptions = {}) {
           return jsonError(404, "route_not_found");
         }
 
-        if (
-          DOT_SEGMENT_RE.test(rawPath) ||
-          DOT_SEGMENT_RE.test(url.pathname) ||
-          UNSAFE_PATH_RE.test(rawPath) ||
-          UNSAFE_PATH_RE.test(url.pathname)
-        ) {
-          throw new ProxyHttpError(400, "invalid_route_path");
-        }
+        assertSafePath(rawPath, url.pathname);
 
         const route = classifyRoute(url.pathname);
         if (!route) {
@@ -351,17 +385,23 @@ export function createEdgeProxy(options: EdgeProxyOptions = {}) {
         }
 
         const method = request.method.toUpperCase();
-        if (route === "webhook" && method !== "POST") {
-          throw new ProxyHttpError(405, "method_not_allowed", "POST");
-        }
-        if (route === "sse" && method !== "GET") {
+        if (route === "webhook") {
+          if (url.search) {
+            throw new ProxyHttpError(404, "route_not_found");
+          }
+          if (method !== "POST") {
+            throw new ProxyHttpError(405, "method_not_allowed", "POST");
+          }
+          const contentType = request.headers.get("content-type") ?? "";
+          if (request.headers.has("content-encoding") || !WEBHOOK_CONTENT_TYPE_RE.test(contentType.trim())) {
+            throw new ProxyHttpError(415, "unsupported_encoding");
+          }
+        } else if (route === "sse" && method !== "GET") {
           throw new ProxyHttpError(405, "method_not_allowed", "GET");
-        }
-        if (route === "api" && !API_METHODS.has(method)) {
+        } else if (route === "api" && !API_METHODS.has(method)) {
           throw new ProxyHttpError(405, "method_not_allowed", "GET, HEAD");
-        }
-        if (route === "controls" && !CONTROLS_METHODS.has(method)) {
-          throw new ProxyHttpError(405, "method_not_allowed", "GET, HEAD, POST, PUT, PATCH, DELETE");
+        } else if (route === "controls" && !CONTROLS_METHODS.has(method)) {
+          throw new ProxyHttpError(405, "method_not_allowed", "GET, POST");
         }
 
         const backendOrigin = parseBackendOrigin(env.BACKEND_ORIGIN, allowedHost);
@@ -390,8 +430,11 @@ export function createEdgeProxy(options: EdgeProxyOptions = {}) {
             allowedHost,
             originSecret,
           );
-          if (BODY_METHODS.has(method) && request.body !== null) {
-            upstreamBody = await readBoundedBytes(request, CONTROLS_MAX_BODY_BYTES);
+          if (method === "POST") {
+            const bytes = await readBoundedBytes(request, CONTROLS_MAX_BODY_BYTES);
+            if (request.body !== null || bytes.byteLength > 0) {
+              upstreamBody = bytes;
+            }
           }
         } else if (route === "sse") {
           upstreamHeaders = copyAllowedRequestHeaders(request.headers, SSE_REQUEST_HEADERS, allowedHost, originSecret);
@@ -402,16 +445,15 @@ export function createEdgeProxy(options: EdgeProxyOptions = {}) {
           upstreamHeaders = copyAllowedRequestHeaders(request.headers, API_REQUEST_HEADERS, allowedHost, originSecret);
         }
 
-        const upstreamInit: CloudflareRequestInit = {
+        const upstreamInit: RequestInit = {
           method,
           headers: upstreamHeaders,
           redirect: "manual",
           cache: "no-store",
-          cf: {
-            cacheEverything: false,
-            cacheTtl: 0,
-          },
         };
+        if (route !== "sse" && typeof AbortSignal?.timeout === "function") {
+          upstreamInit.signal = AbortSignal.timeout(upstreamTimeoutMs);
+        }
         if (upstreamBody !== undefined) {
           upstreamInit.body = upstreamBody;
         }
@@ -420,21 +462,42 @@ export function createEdgeProxy(options: EdgeProxyOptions = {}) {
         try {
           upstream = await fetchImpl(targetUrl.href, upstreamInit);
         } catch (error) {
+          const isTimeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+          const status = isTimeout ? 504 : 502;
+          const code = isTimeout ? "backend_timeout" : "backend_unavailable";
           log("error", {
             service: "pickyour-leaderboard-edge",
             event: "upstream_fetch_failed",
             route,
             method,
             path: safePathForLog,
-            status: 502,
+            status,
             durationMs: Date.now() - started,
             error: error instanceof Error ? error.name : "FetchError",
           });
-          return jsonError(502, "backend_unavailable");
+          return jsonError(status, code);
         }
 
-        const responseHeaders = buildResponseHeaders(upstream.headers, route);
-        const responseBody = method === "HEAD" || hasNullBodyStatus(upstream.status) ? null : upstream.body;
+        if (upstream.status < 200 || upstream.status > 599) {
+          await upstream.body?.cancel().catch(() => {});
+          log("error", {
+            service: "pickyour-leaderboard-edge",
+            event: "invalid_upstream_status",
+            route,
+            method,
+            path: safePathForLog,
+            status: 502,
+            durationMs: Date.now() - started,
+          });
+          return jsonError(502, "invalid_upstream_response");
+        }
+
+        const responseHeaders = buildResponseHeaders(upstream.headers, route, method, backendOrigin, allowedHost);
+        const dropBody = method === "HEAD" || hasNullBodyStatus(upstream.status);
+        if (dropBody) {
+          void upstream.body?.cancel().catch(() => {});
+        }
+        const responseBody = dropBody ? null : upstream.body;
 
         log("info", {
           service: "pickyour-leaderboard-edge",

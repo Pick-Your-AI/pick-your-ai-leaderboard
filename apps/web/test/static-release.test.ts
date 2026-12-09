@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { documentHeaders } from "../security-policy.ts";
+import { documentHeaders, documentPolicy } from "../security-policy.ts";
 import { buildConfiguredApp, webRoot } from "./securityBuild.ts";
 
 const execute = promisify(execFile);
@@ -51,12 +51,13 @@ async function seedMockRelease(
   await mkdir(join(stagingDir, "assets"), { recursive: true });
   const assetName = `index-${marker}.js`;
   const cssName = `index-${marker}.css`;
+  const encodedPolicy = documentPolicy.replaceAll("'", "&#39;");
   await writeFile(
     join(stagingDir, "index.html"),
     `<!doctype html>
 <html lang="en">
   <head>
-    <meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;self&#39;; connect-src &#39;self&#39;">
+    <meta http-equiv="Content-Security-Policy" content="${encodedPolicy}">
     <meta name="robots" content="noindex" />
     <script type="module" crossorigin src="/assets/${assetName}"></script>
     <link rel="stylesheet" crossorigin href="/assets/${cssName}">
@@ -181,7 +182,7 @@ test("production build emits .htaccess, version.json, robots gate, and live /api
     const expectedHtaccess = await readFile(htaccessSource, "utf8");
     const builtHtaccess = await readFile(join(built.outDir, ".htaccess"), "utf8");
     assert.equal(builtHtaccess, expectedHtaccess);
-    assert.match(built.html, /<meta name="robots" content="noindex" \/>/);
+    assert.match(built.html, /<meta name="robots" content="noindex"\s*\/?>/);
     assert.ok(built.html.includes("connect-src &#39;self&#39;;"));
     assert.ok(
       built.javascript.includes("/controls"),
@@ -246,7 +247,11 @@ test("production build rejects VITE_UI_MODE=prototype, invalid VITE_ALLOW_INDEXI
   for (const [label, extraEnv, pattern] of [
     ["prototype UI mode", { VITE_UI_MODE: "prototype" }, /Invalid VITE_UI_MODE/],
     ["invalid indexing flag", { VITE_ALLOW_INDEXING: "true" }, /Invalid VITE_ALLOW_INDEXING/],
-    ["disallowed VITE secret key", { VITE_SECRET_TOKEN: "never-bundle-this-token" }, /Disallowed VITE_\*/],
+    [
+      "disallowed VITE secret key",
+      { VITE_SECRET_TOKEN: "never-bundle-this-token" },
+      /Disallowed build environment variable "VITE_SECRET_TOKEN"/,
+    ],
   ] as const) {
     const directory = await mkdtemp(join(tmpdir(), "pyai-reject-build-"));
     try {
@@ -425,6 +430,19 @@ test("remote-release.sh enforces isolation rails and runs prepare/finalize/valid
     assert.ok((await stat(activeIncoming)).isDirectory(), "prune must preserve fresh in-flight staging dir");
     assert.ok((await stat(join(mockHome, "leaderboard-releases", sha2))).isDirectory());
     assert.ok((await stat(join(mockHome, "leaderboard-releases", sha3))).isDirectory());
+
+    // 7b. prepare seeded from an old release refreshes staging mtime so prune cannot delete an active upload,
+    // and finalize still enforces version.json / robots checks even when PYTHONOPTIMIZE=2 is set.
+    await utimes(join(mockHome, "leaderboard-releases", sha3), nowSec - 7200, nowSec - 7200);
+    const prepSeeded = await runRemoteRelease(mockHome, ["prepare", shaBad]);
+    const seededStaging = prepSeeded.stdout.trim();
+    await runRemoteRelease(mockHome, ["prune", "1"]);
+    assert.ok((await stat(seededStaging)).isDirectory(), "prepare must refresh mtime of seeded staging dir");
+    await assert.rejects(
+      runRemoteRelease(mockHome, ["finalize", shaBad], { PYTHONOPTIMIZE: "2" }),
+      /release .* validation failed/,
+    );
+    await rm(seededStaging, { recursive: true, force: true });
 
     // 8. Verify sibling site docroots and release directories were never modified.
     for (const sibling of [siblingWebsiteDocroot, siblingVoiceDocroot, siblingWebsiteReleases, siblingVoiceReleases]) {

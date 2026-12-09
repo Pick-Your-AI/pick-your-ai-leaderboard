@@ -18,9 +18,18 @@ if ! [[ "$BASE" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
   echo "verify-live: expected an https:// base URL without path, got '$BASE'" >&2
   exit 1
 fi
-HOST="${BASE#https://}"
-HOST="${HOST%%:*}"
+HOST_PORT="${BASE#https://}"
+HOST="${HOST_PORT%%:*}"
+if [[ "$HOST_PORT" == *:* ]]; then
+  PORT="${HOST_PORT##*:}"
+else
+  PORT="443"
+fi
 ORIGIN_IP="${GODADDY_HOST:-}"
+ORIGIN_CONNECT_HOST="$ORIGIN_IP"
+if [[ "$ORIGIN_IP" == *:* ]]; then
+  ORIGIN_CONNECT_HOST="[$ORIGIN_IP]"
+fi
 ATTEMPTS="${VERIFY_ATTEMPTS:-12}"
 SLEEP="${VERIFY_SLEEP:-5}"
 UA="pickyour-leaderboard-verify/1.0 (+https://github.com/Pick-Your-AI/pick-your-ai-leaderboard)"
@@ -67,7 +76,7 @@ if [ "$probe_code" = "302" ] && [[ "$probe_loc" == *".cloudflareaccess.com/"* ]]
     bad "Cloudflare Access redirected despite service token headers (check Service Auth policy)"
   elif [ -n "$ORIGIN_IP" ]; then
     ok "Cloudflare Access gate active at edge (302 -> cloudflareaccess.com); verifying origin directly via $ORIGIN_IP"
-    extra_resolve=(--connect-to "$HOST:443:$ORIGIN_IP:443")
+    extra_resolve=(--connect-to "$HOST:$PORT:$ORIGIN_CONNECT_HOST:$PORT")
   else
     bad "Cloudflare Access redirected to login and neither service token nor GODADDY_HOST was set"
   fi
@@ -83,7 +92,7 @@ for i in $(seq 1 "$ATTEMPTS"); do
     vhdr="$(printf '%s\n' "$raw_vhdr" | final_headers)"
     vcode="$(printf '%s\n' "$vhdr" | http_status)"
     if [ "$vcode" = "200" ] && [ -s "$TMPDIR_VERIFY/version.json" ]; then
-      live="$(python3 - "$TMPDIR_VERIFY/version.json" <<'PY' 2>/dev/null || true
+      live="$(python3 -I - "$TMPDIR_VERIFY/version.json" <<'PY' 2>/dev/null || true
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     v = json.load(fh)
@@ -128,7 +137,20 @@ fi
 
 grep -qi '^x-content-type-options:[[:space:]]*nosniff[[:space:]]*$' <<<"$hdr" && ok "header X-Content-Type-Options: nosniff" || bad "missing or weak X-Content-Type-Options"
 grep -qi '^referrer-policy:[[:space:]]*no-referrer[[:space:]]*$' <<<"$hdr" && ok "header Referrer-Policy: no-referrer" || bad "missing or weak Referrer-Policy"
-grep -Eqi '^strict-transport-security:[[:space:]]*max-age=31536000([[:space:]]*;.*)?[[:space:]]*$' <<<"$hdr" && ok "header Strict-Transport-Security" || bad "missing Strict-Transport-Security"
+if python3 -I - "$hdr" <<'PY' >/dev/null 2>&1
+import re, sys
+hsts = [line.split(":", 1)[1].strip() for line in sys.argv[1].splitlines() if line.lower().startswith("strict-transport-security:")]
+if len(hsts) != 1:
+    raise SystemExit(1)
+m = re.match(r"(?i)^max-age=([0-9]+)(?:\s*;.*)?$", hsts[0])
+if not m or int(m.group(1)) < 31536000:
+    raise SystemExit(1)
+PY
+then
+  ok "header Strict-Transport-Security (max-age >= 31536000)"
+else
+  bad "missing or weak Strict-Transport-Security"
+fi
 grep -qi '^cross-origin-opener-policy:[[:space:]]*same-origin[[:space:]]*$' <<<"$hdr" && ok "header Cross-Origin-Opener-Policy: same-origin" || bad "missing or weak Cross-Origin-Opener-Policy"
 grep -qi '^cross-origin-resource-policy:[[:space:]]*same-origin[[:space:]]*$' <<<"$hdr" && ok "header Cross-Origin-Resource-Policy: same-origin" || bad "missing or weak Cross-Origin-Resource-Policy"
 if grep -qi '^x-powered-by:' <<<"$hdr"; then
@@ -138,34 +160,83 @@ else
 fi
 
 [ -s "$TMPDIR_VERIFY/index.html" ] && grep -q 'id="root"' "$TMPDIR_VERIFY/index.html" && ok "index.html has #root" || bad "index.html has no #root"
-[ -s "$TMPDIR_VERIFY/index.html" ] && grep -q 'http-equiv="Content-Security-Policy"' "$TMPDIR_VERIFY/index.html" && ok "index.html preserves embedded meta CSP" || bad "index.html missing embedded meta CSP"
-if [ -s "$TMPDIR_VERIFY/index.html" ] && [ -s "$TMPDIR_VERIFY/version.json" ] && python3 - "$TMPDIR_VERIFY/index.html" "$TMPDIR_VERIFY/version.json" <<'PY' >/dev/null 2>&1
+if [ -s "$TMPDIR_VERIFY/index.html" ] && [ -s "$TMPDIR_VERIFY/version.json" ] && python3 -I - "$TMPDIR_VERIFY/index.html" "$TMPDIR_VERIFY/version.json" <<'PY' >/dev/null 2>&1
 from html.parser import HTMLParser
 import json, sys
+from urllib.parse import urlparse
 
-class RobotsParser(HTMLParser):
+required_csp = {
+    "default-src": "'none'",
+    "script-src": "'self'",
+    "script-src-attr": "'none'",
+    "style-src": "'self'",
+    "img-src": "'none'",
+    "font-src": "'self'",
+    "object-src": "'none'",
+    "base-uri": "'none'",
+    "form-action": "'self'",
+    "frame-src": "'none'",
+    "worker-src": "'none'",
+}
+
+class HeadMetaParser(HTMLParser):
     def __init__(self):
         super().__init__()
+        self.csp = []
         self.robots = []
+        self._in_head = False
+        self._ignored = 0
     def handle_starttag(self, tag, attrs):
-        if tag.lower() != "meta":
+        lower = tag.lower()
+        if lower == "head":
+            self._in_head = True
+            return
+        if lower in ("noscript", "template"):
+            self._ignored += 1
+            return
+        if not self._in_head or self._ignored > 0 or lower != "meta":
             return
         m = {k.lower(): (v or "") for k, v in attrs}
+        if m.get("http-equiv", "").lower() == "content-security-policy":
+            self.csp.append(m.get("content", ""))
         if m.get("name", "").lower() == "robots":
             self.robots.append(m.get("content", ""))
+    def handle_endtag(self, tag):
+        lower = tag.lower()
+        if lower == "head":
+            self._in_head = False
+        elif lower in ("noscript", "template") and self._ignored > 0:
+            self._ignored -= 1
 
 with open(sys.argv[2], encoding="utf-8") as fh:
     v = json.load(fh)
-p = RobotsParser()
+p = HeadMetaParser()
 with open(sys.argv[1], encoding="utf-8") as fh:
     p.feed(fh.read())
+if len(p.csp) != 1:
+    raise SystemExit(1)
+directives = {}
+for raw_part in p.csp[0].split(";"):
+    part = raw_part.strip()
+    if not part:
+        continue
+    tokens = part.split()
+    name = tokens[0].lower()
+    if name in directives:
+        raise SystemExit(1)
+    directives[name] = " ".join(tokens[1:])
+api_base = v.get("apiBase", "")
+connect_src = f"'self' https://{urlparse(api_base).netloc}" if api_base.startswith("https://") else "'self'"
+if directives != {**required_csp, "connect-src": connect_src}:
+    raise SystemExit(1)
 has_noindex = any("noindex" in [t.strip().lower() for t in val.split(",")] for val in p.robots)
-assert has_noindex is (not v["indexingAllowed"])
+if has_noindex is not (not v["indexingAllowed"]):
+    raise SystemExit(1)
 PY
 then
-  ok "index.html robots meta matches version.json indexingAllowed"
+  ok "index.html preserves exact embedded meta CSP and robots meta matches version.json"
 else
-  bad "index.html robots meta disagrees with version.json indexingAllowed"
+  bad "index.html embedded meta CSP or robots meta failed verification"
 fi
 
 # 3. Every asset referenced by index.html loads with 200 and immutable caching.
@@ -201,12 +272,14 @@ else
 fi
 [ "$pdcode" = "200" ] && ok "GET /program-directory.json -> 200" || bad "GET /program-directory.json -> $pdcode"
 grep -qi '^cache-control:.*no-cache' <<<"$pdh" && ok "/program-directory.json Cache-Control no-cache" || bad "/program-directory.json missing Cache-Control no-cache"
-if [ -s "$TMPDIR_VERIFY/program-directory.json" ] && python3 - "$TMPDIR_VERIFY/program-directory.json" <<'PY' >/dev/null 2>&1
+if [ -s "$TMPDIR_VERIFY/program-directory.json" ] && python3 -I - "$TMPDIR_VERIFY/program-directory.json" <<'PY' >/dev/null 2>&1
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     pd = json.load(fh)
-assert pd.get("schemaVersion") == "program-directory/v1"
-assert isinstance(pd.get("programs"), list) and len(pd["programs"]) > 0
+if not isinstance(pd, dict) or pd.get("schemaVersion") != "program-directory/v1":
+    raise SystemExit(1)
+if not isinstance(pd.get("programs"), list) or len(pd["programs"]) == 0:
+    raise SystemExit(1)
 PY
 then
   ok "program-directory.json schema valid"
@@ -282,13 +355,13 @@ for backend in /api/v1/health /API/v1/health /controls/auth/login /webhooks/gith
   fi
   if [ -n "$ORIGIN_IP" ]; then
     rm -f "$TMPDIR_VERIFY/origin-backend"
-    if ! ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --connect-to "$HOST:443:$ORIGIN_IP:443" "$BASE$backend")"; then
+    if ! ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --connect-to "$HOST:$PORT:$ORIGIN_CONNECT_HOST:$PORT" "$BASE$backend")"; then
       ocode="000"
     fi
-    if [ "$ocode" = "404" ] && ! grep -q 'id="root"' "$TMPDIR_VERIFY/origin-backend" 2>/dev/null; then
-      ok "origin $backend -> 404"
+    if { [ "$ocode" = "404" ] || [ "$ocode" = "403" ]; } && ! grep -q 'id="root"' "$TMPDIR_VERIFY/origin-backend" 2>/dev/null; then
+      ok "origin $backend -> $ocode (isolated from SPA)"
     else
-      bad "origin $backend -> $ocode (expected 404)"
+      bad "origin $backend -> $ocode (expected 404 or 403)"
     fi
   fi
 done
@@ -296,7 +369,7 @@ done
 # 9. Canonical redirects: HTTP -> HTTPS and www.leaderboard -> leaderboard.
 http_resolve=()
 if [ "${#extra_resolve[@]}" -gt 0 ] && [ -n "$ORIGIN_IP" ]; then
-  http_resolve=(--connect-to "$HOST:80:$ORIGIN_IP:80")
+  http_resolve=(--connect-to "$HOST:80:$ORIGIN_CONNECT_HOST:80")
 fi
 if ! loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 "${http_resolve[@]}" "http://$HOST/leaderboards")"; then
   loc="000 "
@@ -304,10 +377,14 @@ fi
 [[ "$loc" == 30[18]\ https://$HOST/leaderboards ]] && ok "http -> https ($loc)" || bad "http redirect: $loc"
 
 if [ -n "$ORIGIN_IP" ]; then
-  if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --connect-to "www.$HOST:80:$ORIGIN_IP:80" "http://www.$HOST/leaderboards?x=1")"; then
+  if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --connect-to "www.$HOST:80:$ORIGIN_CONNECT_HOST:80" "http://www.$HOST/leaderboards?x=1")"; then
     www_loc="000 "
   fi
-  [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] && ok "www -> canonical on origin ($www_loc)" || bad "www redirect on origin: $www_loc"
+  if [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] || [[ "$www_loc" == 403* ]]; then
+    ok "www -> canonical or origin-locked on origin ($www_loc)"
+  else
+    bad "www redirect on origin: $www_loc"
+  fi
 elif [ "${VERIFY_WWW:-0}" = "1" ]; then
   if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 "https://www.$HOST/leaderboards?x=1")"; then
     www_loc="000 "

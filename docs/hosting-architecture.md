@@ -155,7 +155,7 @@ The repository now includes:
 Splitting static traffic (GoDaddy origin) and dynamic backend routes (Cloudflare Worker ->
 private Node.js backend) on the single `https://leaderboard.pickyour.ai` origin requires
 `leaderboard.pickyour.ai` to be **proxied through Cloudflare** (orange cloud). Cloudflare's
-edge enforces a documented **32 KB (32,768-byte) URI ceiling** (`HTTP 414 URI Too Long`)
+edge enforces a documented **32 KiB (32,768-byte) URI ceiling** (`HTTP 414 URI Too Long`)
 upstream of Workers, whereas `apps/service` currently enforces **48 KiB (49,152 bytes)** to
 cover 100 simultaneous worst-case 128-character percent-encoded `project` IDs plus bounded
 optional query fields.
@@ -165,17 +165,17 @@ optional query fields.
 Measured directly against `packages/contracts` (`canonicalPublicScope` + `publicScopeParameters`)
 and the upper-bound witness in [public-scope-capacity.test.mjs](../apps/service/test/public-scope-capacity.test.mjs):
 
-| Scope / worst-case input | `project` count | Board URL (`/api/v1/boards`) | Upper-bound target (all optional params + 2,048 B cursor) | Fits Cloudflare 32 KB (32,768 B)? |
+| Scope / worst-case input | `project` count | Board URL (`/api/v1/boards`) | Upper-bound target (all optional params + 2,048 B cursor) | Fits Cloudflare 32 KiB (32,768 B)? |
 | --- | ---: | ---: | ---: | --- |
 | Current contract worst-case (128-char 3× encoded IDs) | 100 | 40,767 B (v3) / 40,667 B (v2) | 46,024 B | No (exceeds 32,768 B; returns edge 414) |
 | Reduced contract worst-case (128-char 3× encoded IDs) | 64 | 26,835 B | 32,092 B | Marginal (676 B request-line margin) |
 | Reduced contract worst-case (128-char 3× encoded IDs) | 60 | 25,287 B | 30,544 B | Yes (2,224 B margin below 32,768 B) |
 | Reduced contract worst-case (128-char 3× encoded IDs) | 56 | 23,739 B | 28,996 B | Yes (3,772 B margin; fits a 30 KiB cap) |
-| Realistic GitHub Project v2 IDs (`PVT_kwDO...`, 32 unencoded chars) | 100 | 3,793 B | 9,050 B | Yes (well under 32 KB in normal use) |
+| Realistic GitHub Project v2 IDs (`PVT_kwDO...`, 32 unencoded chars) | 100 | 3,793 B | 9,050 B | Yes (well under 32 KiB in normal use) |
 
 ### Options compared
 
-| Dimension | Option (a): Lower contract ceiling to fit Cloudflare 32 KB (GoDaddy + Cloudflare Worker split) | Option (b): Keep 48 KiB / 100-project contract (DNS-only direct nginx origin) |
+| Dimension | Option (a): Lower contract ceiling to fit Cloudflare 32 KiB (GoDaddy + Cloudflare Worker split) | Option (b): Keep 48 KiB / 100-project contract (DNS-only direct nginx origin) |
 | --- | --- | --- |
 | DNS proxy mode | **Proxied** (`A` -> `107.180.118.46`, orange cloud) in `pickyour.ai` zone | **DNS-only** (grey cloud) `A` -> DigitalOcean Droplet IP running nginx (`large_client_header_buffers 4 64k`) |
 | Static hosting | Reuses existing GoDaddy cPanel SSH/rsync pipeline (`deploy-static.yml`) | Served directly from Droplet nginx alongside the single Node.js 24 runtime |

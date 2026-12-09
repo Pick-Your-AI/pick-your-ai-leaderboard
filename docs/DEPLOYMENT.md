@@ -18,8 +18,9 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
   │                                  (index.html, .htaccess, version.json,
   │                                   program-directory.json, hashed /assets/*)
   │
-  └── /api/*, /controls/*,          ► Backend gateway / runtime (tracked separately
-      /webhooks/*                     under #48 & docs/hosting-architecture.md;
+  └── /api/v1*, /controls/*,        ► Cloudflare edge proxy Worker (`edge-proxy/`,
+      /webhooks/github                `pickyour-leaderboard-edge`) -> private backend
+                                      origin (`BACKEND_ORIGIN` + `X-Edge-Origin-Secret`;
                                       GoDaddy returns 404 if hit directly)
 ```
 
@@ -78,7 +79,7 @@ With the workspace `cf` CLI (authenticated via `cf auth login` or a scoped `CLOU
 Cloudflare Universal SSL covers `*.pickyour.ai`. Leave zone SSL mode on **Full (strict)**. If you also want `https://www.leaderboard.pickyour.ai` to redirect at the edge, ensure a certificate/record covers `www.leaderboard.pickyour.ai`; `deploy/.htaccess` redirects `www.leaderboard.pickyour.ai` → `https://leaderboard.pickyour.ai` (`301`) on the origin as well.
 
 > [!IMPORTANT]
-> **URL-capacity and shared-origin boundaries:** Cloudflare's edge caps request URIs at 32 KiB and GoDaddy shared Apache defaults to an 8 KiB `LimitRequestLine`, which applies to SPA deep-link query strings as well as `/api/*`. Consequently, GoDaddy + Cloudflare serves standard-scope static UI only and does **not** satisfy the 48 KiB maximum-scope URL capacity gate in [hosting-architecture.md](hosting-architecture.md#ingress-must-preserve-the-supported-url-capacity) required before full public launch (`#131`). Additionally, shared cPanel hosting cannot restrict port 80/443 exclusively to Cloudflare IPs, so do not rely on Cloudflare Access alone to keep static frontend assets confidential.
+> **URL-capacity and shared-origin boundaries:** Cloudflare's edge caps request URIs at 32 KiB (32,768 bytes) and GoDaddy shared Apache defaults to an 8 KiB `LimitRequestLine`, which applies to SPA deep-link query strings as well as `/api/*`. Consequently, GoDaddy + Cloudflare serves standard-scope static UI only and does **not** satisfy the 48 KiB maximum-scope URL capacity gate in [hosting-architecture.md](hosting-architecture.md#addendum-2026-12-08-cloudflare-proxied-split-vs-48-kib-uri-ceiling-adr) without an explicit contract decision before full public launch (`#131`). Additionally, although Apache `.htaccess` can reject non-Cloudflare IPs via `CONN_REMOTE_ADDR`, shared cPanel hosting terminates TCP/TLS directly on port 80/443 without a network firewall, so never rely on Cloudflare Access alone to keep static frontend assets confidential.
 
 ### 3. GitHub Actions `production` environment
 

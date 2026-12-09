@@ -36,12 +36,11 @@ export default defineConfig({
       },
     },
     env: {
-      // Shared origin-auth secret uploaded via `cf deploy --secrets-file ...` or
-      // `npx wrangler secret put EDGE_ORIGIN_SECRET --name pickyour-leaderboard-edge`.
+      // Secrets uploaded via `cf deploy --secrets-file ...` or `npx wrangler secret put ...`.
+      // Keeping BACKEND_ORIGIN as a secret prevents routine deploys from clearing it to ""
+      // and keeps the private backend hostname out of plaintext build manifests.
       EDGE_ORIGIN_SECRET: bindings.secret(),
-      // Private backend HTTPS origin (for example https://origin-backend.example.net);
-      // supplied via deploy environment variable so the Worker fails closed when unset.
-      BACKEND_ORIGIN: bindings.text(process.env.BACKEND_ORIGIN ?? ""),
+      BACKEND_ORIGIN: bindings.secret(),
       // Canonical public hostname permitted to invoke this proxy.
       ALLOWED_PUBLIC_HOST: bindings.text("leaderboard.pickyour.ai"),
     },

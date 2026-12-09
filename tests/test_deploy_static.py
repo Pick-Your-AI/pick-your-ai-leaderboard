@@ -26,6 +26,12 @@ REPO = "Pick-Your-AI/pick-your-ai-leaderboard"
 SHA = "a" * 40
 WORKFLOW_SHA = "b" * 40
 PREPARE_RUN_ID = "987654321"
+FULL_META_CSP = (
+    "default-src &#39;none&#39;; script-src &#39;self&#39;; script-src-attr &#39;none&#39;; "
+    "style-src &#39;self&#39;; img-src &#39;none&#39;; font-src &#39;self&#39;; "
+    "connect-src &#39;self&#39;; object-src &#39;none&#39;; base-uri &#39;none&#39;; "
+    "form-action &#39;self&#39;; frame-src &#39;none&#39;; worker-src &#39;none&#39;"
+)
 
 
 def build_valid_artifact(base: Path) -> Path:
@@ -35,7 +41,7 @@ def build_valid_artifact(base: Path) -> Path:
     (public / "assets" / "index-abc12345.css").write_text("body { margin: 0; }\n", encoding="utf-8")
     (public / "index.html").write_text(
         '<!doctype html>\n<html lang="en"><head>'
-        '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;self&#39;; connect-src &#39;self&#39;">'
+        f'<meta http-equiv="Content-Security-Policy" content="{FULL_META_CSP}">'
         '<meta name="robots" content="noindex" />'
         '<script type="module" crossorigin src="/assets/index-abc12345.js"></script>'
         '<link rel="stylesheet" crossorigin href="/assets/index-abc12345.css">'
@@ -333,6 +339,49 @@ class VerifyProvenanceTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Content-Security-Policy meta tag", result.stderr)
 
+        # Weakened CSP (extra script-src or extra connect-src origin) and <noscript>-nested CSP must fail.
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            idx = artifact / "public" / "index.html"
+            idx.write_text(
+                idx.read_text(encoding="utf-8").replace(
+                    "connect-src &#39;self&#39;",
+                    "connect-src &#39;self&#39; https://evil.example",
+                ),
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            weak_res = run_verify(artifact)
+            self.assertNotEqual(weak_res.returncode, 0)
+            self.assertIn("Content-Security-Policy meta tag", weak_res.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            idx = artifact / "public" / "index.html"
+            idx.write_text(
+                f'<!doctype html><html><head><noscript><meta http-equiv="Content-Security-Policy" content="{FULL_META_CSP}"></noscript>'
+                '<meta name="robots" content="noindex" />'
+                '<script src="/assets/index-abc12345.js"></script></head><body></body></html>\n',
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            hidden_res = run_verify(artifact)
+            self.assertNotEqual(hidden_res.returncode, 0)
+            self.assertIn("Content-Security-Policy meta tag", hidden_res.stderr)
+
+        # Lowercase Apache CSP header override in .htaccess must be caught even without --expected-htaccess.
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            ht = artifact / "public" / ".htaccess"
+            ht.write_text(
+                ht.read_text(encoding="utf-8") + '\nheader always set content-security-policy "default-src *"\n',
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            lc_res = run_verify(artifact, expected_htaccess=None)
+            self.assertNotEqual(lc_res.returncode, 0)
+            self.assertIn("header-only frame-ancestors CSP", lc_res.stderr)
+
     def test_validates_version_metadata_and_robots_indexing_consistency(self):
         with tempfile.TemporaryDirectory() as tmp:
             artifact = build_valid_artifact(Path(tmp))
@@ -462,7 +511,7 @@ class VerifyProvenanceTests(unittest.TestCase):
                 (target / "assets" / f"index-{marker}.js").write_text(f"console.log('{marker}');\n", encoding="utf-8")
                 (target / "index.html").write_text(
                     '<!doctype html><html><head>'
-                    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; connect-src \'self\'">'
+                    f'<meta http-equiv="Content-Security-Policy" content="{FULL_META_CSP}">'
                     '<meta name="robots" content="noindex" />'
                     f'<script src="/assets/index-{marker}.js"></script></head>'
                     f'<body><div id="root">{marker}</div></body></html>\n',

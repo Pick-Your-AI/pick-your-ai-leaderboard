@@ -8,6 +8,7 @@
     "build": "cf build",
     "deploy": "cf deploy",
     "deploy:dry-run": "cf deploy --dry-run",
+    "typecheck": "../node_modules/.bin/tsc -p tsconfig.json",
     "test": "node --test test/*.test.ts"
   },
   "devDependencies": {

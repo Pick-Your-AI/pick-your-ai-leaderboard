@@ -100,6 +100,10 @@ Live read-only verification against public `Pick-Your-AI` GitHub metadata on
   `#6` `Pick Your AI — Development — Contributor Leaderboard`) were created
   after `2026-10-18`.
 
+- `apps/web/public/program-directory.json`'s `sourceUrl` still points to the
+  pre-rename repository slug `Pick-Your-AI/leaderboard-pick-your-ai` at the
+  pinned `2026-10-18` commit; update it alongside the refreshed inventory.
+
 Before public launch acceptance (`#131`), refresh `apps/web/public/program-directory.json`
 from a newly captured, reviewed dated organization inventory commit if those
 newer public programs and updated display names should appear in `/programs`;

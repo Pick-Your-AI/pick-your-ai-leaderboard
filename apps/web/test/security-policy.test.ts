@@ -67,6 +67,8 @@ test("ambiguous or unsafe build configuration cannot become a CSP source", () =>
     "https://api.example.invalid/api/v1#fragment",
     "https://api.example.invalid/api/v1#",
     "https://api.example.invalid//api/v1",
+    "https://api.example.invalid/api//v1",
+    "https://api.example.invalid./api/v1",
     "https://api.example.invalid/api/%2Fv1",
     "https://api.example.invalid/",
     "https://*.example.invalid/api/v1",
@@ -79,6 +81,8 @@ test("ambiguous or unsafe build configuration cannot become a CSP source", () =>
     "https://[::1]/api/v1",
     "data:text/plain,api/v1",
     "javascript:alert(1)",
+    "/api//v1",
+    "/api/v1//",
     "/api/v1?x",
     "/api/v1#x",
     "///api/v1",
@@ -141,8 +145,18 @@ test("VITE_ALLOW_INDEXING, VITE_UI_MODE, VITE_PUBLIC_CONTROLS_BASE, and VITE_* a
     () => assertAllowedProductionViteEnvKeys({ VITE_GITHUB_TOKEN: "synthetic-secret-value-never-logged" }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, /Disallowed VITE_\* build environment variable "VITE_GITHUB_TOKEN"/);
+      assert.match(error.message, /Disallowed build environment variable "VITE_GITHUB_TOKEN"/);
       assert.ok(!error.message.includes("synthetic-secret-value-never-logged"));
+      return true;
+    },
+  );
+
+  assert.throws(
+    () => assertAllowedProductionViteEnvKeys({ DATABASE_URL: "postgres://never-leak" }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /Disallowed build environment variable "DATABASE_URL"/);
+      assert.ok(!error.message.includes("never-leak"));
       return true;
     },
   );

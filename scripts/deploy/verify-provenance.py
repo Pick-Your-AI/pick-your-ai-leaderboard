@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+from urllib.parse import urlparse
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 POS_INT = re.compile(r"^[1-9][0-9]*$")
@@ -18,6 +19,19 @@ ASSET_REF = re.compile(r"""/assets/[^"' >)]+""")
 REQUIRED_FILES = ("index.html", ".htaccess", "version.json", "program-directory.json")
 EXPECTED_CSP_HEADER = 'Header always set Content-Security-Policy "frame-ancestors \'none\'"'
 EXPECTED_BACKEND_404_RULE = "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]"
+REQUIRED_META_CSP_DIRECTIVES = {
+    "default-src": "'none'",
+    "script-src": "'self'",
+    "script-src-attr": "'none'",
+    "style-src": "'self'",
+    "img-src": "'none'",
+    "font-src": "'self'",
+    "object-src": "'none'",
+    "base-uri": "'none'",
+    "form-action": "'self'",
+    "frame-src": "'none'",
+    "worker-src": "'none'",
+}
 
 
 class DocumentMetaParser(HTMLParser):
@@ -25,15 +39,55 @@ class DocumentMetaParser(HTMLParser):
         super().__init__()
         self.csp_values: list[str] = []
         self.robots_values: list[str] = []
+        self._in_head = False
+        self._ignored_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() != "meta":
+        lower = tag.lower()
+        if lower == "head":
+            self._in_head = True
+            return
+        if lower in ("noscript", "template"):
+            self._ignored_depth += 1
+            return
+        if not self._in_head or self._ignored_depth > 0 or lower != "meta":
             return
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         if attr_map.get("http-equiv", "").lower() == "content-security-policy":
             self.csp_values.append(attr_map.get("content", ""))
         if attr_map.get("name", "").lower() == "robots":
             self.robots_values.append(attr_map.get("content", ""))
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower == "head":
+            self._in_head = False
+        elif lower in ("noscript", "template") and self._ignored_depth > 0:
+            self._ignored_depth -= 1
+
+
+def parse_csp_directives(policy: str) -> dict[str, str]:
+    directives: dict[str, str] = {}
+    for raw_part in policy.split(";"):
+        part = raw_part.strip()
+        if not part:
+            continue
+        tokens = part.split()
+        name = tokens[0].lower()
+        if name in directives:
+            fail(f"duplicate directive {name!r} in embedded Content-Security-Policy meta tag")
+        directives[name] = " ".join(tokens[1:])
+    return directives
+
+
+def expected_connect_src(api_base: str) -> str:
+    if api_base.startswith("https://"):
+        parsed = urlparse(api_base)
+        if not parsed.hostname:
+            fail(f"invalid HTTPS apiBase in version.json: {api_base!r}")
+        origin = f"https://{parsed.netloc}"
+        return f"'self' {origin}"
+    return "'self'"
 
 
 def fail(message: str) -> None:
@@ -188,8 +242,11 @@ def verify_artifact(
     index_html = read_utf8(actual_files["index.html"], "public/index.html")
     parser = DocumentMetaParser()
     parser.feed(index_html)
-    if not any("default-src 'none'" in val and "connect-src 'self'" in val for val in parser.csp_values):
-        fail("public/index.html is missing valid Vite embedded Content-Security-Policy meta tag")
+    if len(parser.csp_values) != 1:
+        fail(
+            "public/index.html must contain exactly one <head> Content-Security-Policy meta tag, "
+            f"found {len(parser.csp_values)}"
+        )
 
     asset_refs = sorted(set(ASSET_REF.findall(index_html)))
     if not asset_refs:
@@ -203,11 +260,15 @@ def verify_artifact(
             fail(f"public/index.html references missing asset: {ref}")
 
     htaccess_lines = [
-        line.strip()
+        " ".join(line.strip().split())
         for line in read_utf8(actual_files[".htaccess"], "public/.htaccess").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    csp_headers = [line for line in htaccess_lines if line.startswith("Header ") and "Content-Security-Policy" in line]
+    csp_headers = [
+        line
+        for line in htaccess_lines
+        if re.match(r"^header\s+", line, re.IGNORECASE) and "content-security-policy" in line.lower()
+    ]
     if csp_headers != [EXPECTED_CSP_HEADER]:
         fail(f"public/.htaccess must contain only header-only frame-ancestors CSP, found: {csp_headers}")
     if EXPECTED_BACKEND_404_RULE not in htaccess_lines:
@@ -232,6 +293,16 @@ def verify_artifact(
     for key in ("controlsEnabled", "indexingAllowed"):
         if type(version.get(key)) is not bool:
             fail(f"public/version.json {key} must be a boolean")
+
+    csp_directives = parse_csp_directives(parser.csp_values[0])
+    expected_directives = {
+        **REQUIRED_META_CSP_DIRECTIVES,
+        "connect-src": expected_connect_src(version["apiBase"]),
+    }
+    if csp_directives != expected_directives:
+        fail(
+            "public/index.html Content-Security-Policy meta tag directives do not match expected production policy"
+        )
 
     has_noindex = any(
         "noindex" in [token.strip().lower() for token in val.split(",")]

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import {
+  allowedProductionViteEnvKeys,
   documentPolicy,
   documentHeaders,
   validateProductionBuildEnv,
@@ -14,6 +15,8 @@ const repoRoot = resolve(import.meta.dirname, "../..");
 const htaccessPath = resolve(repoRoot, "deploy/.htaccess");
 const rootPackagePath = resolve(repoRoot, "package.json");
 const hex40 = /^[0-9a-f]{40}$/;
+const robotsNoindexTag =
+  /[ \t]*<meta\b(?=[^>]*\bname\s*=\s*(?:"robots"|'robots'))(?=[^>]*\bcontent\s*=\s*(?:"[^"]*\bnoindex\b[^"]*"|'[^']*\bnoindex\b[^']*'))[^>]*\/?>[ \t]*\r?\n?/gi;
 
 function resolveCommit(env: NodeJS.ProcessEnv): string {
   const explicit = (env.PYAI_COMMIT_SHA || env.SOURCE_SHA || "").trim();
@@ -31,7 +34,8 @@ function resolveCommit(env: NodeJS.ProcessEnv): string {
       .toString("utf8")
       .trim();
   } catch {
-    return (env.GITHUB_SHA || "").trim() || "unknown";
+    const githubSha = (env.GITHUB_SHA || "").trim();
+    return hex40.test(githubSha) ? githubSha : "unknown";
   }
 }
 
@@ -41,7 +45,12 @@ function resolveBuiltAt(env: NodeJS.ProcessEnv): string {
     if (!/^[0-9]+$/.test(epoch)) {
       throw new Error(`Invalid SOURCE_DATE_EPOCH: "${epoch}"`);
     }
-    return new Date(Number(epoch) * 1000).toISOString();
+    const seconds = Number(epoch);
+    const date = new Date(seconds * 1000);
+    if (!Number.isSafeInteger(seconds) || Number.isNaN(date.getTime())) {
+      throw new Error(`Invalid SOURCE_DATE_EPOCH: "${epoch}"`);
+    }
+    return date.toISOString();
   }
   return new Date().toISOString();
 }
@@ -141,10 +150,41 @@ export default defineConfig(() => {
           return Object.keys(define).length > 0 ? { define } : undefined;
         },
         configResolved(config) {
+          const prefixes = Array.isArray(config.envPrefix) ? config.envPrefix : [config.envPrefix ?? "VITE_"];
+          if (prefixes.length !== 1 || prefixes[0] !== "VITE_") {
+            throw new Error('Invalid envPrefix in production build: only "VITE_" is permitted');
+          }
+          const mergedEnv: Record<string, string | undefined> = { ...config.env };
+          let definedControls: string | undefined;
+          const defineEntries: Array<[string, unknown]> = [
+            ...Object.entries(config.define ?? {}),
+            ...Object.entries(config.environments?.client?.define ?? {}),
+          ];
+          for (const [key, rawValue] of defineEntries) {
+            if (key === "import.meta.env") {
+              throw new Error('Disallowed production define: replacing "import.meta.env" is not permitted');
+            }
+            if (!key.startsWith("import.meta.env.")) continue;
+            const envKey = key.slice("import.meta.env.".length);
+            if (!allowedProductionViteEnvKeys.has(envKey)) {
+              throw new Error(
+                `Disallowed production define "${key}": only non-secret public build flags ` +
+                  `(${[...allowedProductionViteEnvKeys].join(", ")}) may enter the frontend bundle.`,
+              );
+            }
+            const parsed = parseDefinedString(rawValue);
+            if (parsed === undefined) {
+              throw new Error(`Invalid production define "${key}": value must be a JSON string literal`);
+            }
+            if (envKey === "VITE_UI_MODE" || envKey === "VITE_ALLOW_INDEXING") {
+              mergedEnv[envKey] = parsed;
+            } else if (envKey === "VITE_PUBLIC_CONTROLS_BASE") {
+              definedControls = parsed;
+            }
+          }
           // Vite has resolved envDir, mode-specific files and process overrides.
           // This is the same value used by import.meta.env in the compiled client.
-          buildPolicy = validateProductionBuildEnv(config.env);
-          const definedControls = parseDefinedString(config.define?.["import.meta.env.VITE_PUBLIC_CONTROLS_BASE"]);
+          buildPolicy = validateProductionBuildEnv(mergedEnv);
           if (definedControls !== undefined) {
             buildPolicy = {
               ...buildPolicy,
@@ -156,18 +196,32 @@ export default defineConfig(() => {
         transformIndexHtml: {
           order: "pre",
           handler(html) {
-            const nextHtml = buildPolicy.indexingAllowed
-              ? html.replace(/^[ \t]*<meta\s+name="robots"\s+content="noindex"\s*\/?>[ \t]*\r?\n?/im, "")
-              : html;
+            const strippedHtml = html.replace(robotsNoindexTag, "");
+            if (buildPolicy.indexingAllowed && robotsNoindexTag.test(strippedHtml)) {
+              throw new Error("Failed to strip robots noindex meta tag when VITE_ALLOW_INDEXING=1");
+            }
+            robotsNoindexTag.lastIndex = 0;
+            const tags: Array<{
+              tag: string;
+              attrs: Record<string, string>;
+              injectTo: "head" | "head-prepend";
+            }> = [
+              {
+                tag: "meta",
+                attrs: { "http-equiv": "Content-Security-Policy", content: buildPolicy.policy },
+                injectTo: "head-prepend",
+              },
+            ];
+            if (!buildPolicy.indexingAllowed) {
+              tags.push({
+                tag: "meta",
+                attrs: { name: "robots", content: "noindex" },
+                injectTo: "head",
+              });
+            }
             return {
-              html: nextHtml,
-              tags: [
-                {
-                  tag: "meta",
-                  attrs: { "http-equiv": "Content-Security-Policy", content: buildPolicy.policy },
-                  injectTo: "head-prepend",
-                },
-              ],
+              html: strippedHtml,
+              tags,
             };
           },
         },

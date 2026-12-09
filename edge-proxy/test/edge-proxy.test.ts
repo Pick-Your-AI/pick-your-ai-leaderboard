@@ -7,7 +7,6 @@ import {
   EDGE_ORIGIN_AUTH_HEADER,
   WEBHOOK_MAX_BODY_BYTES,
   createEdgeProxy,
-  type CloudflareRequestInit,
   type EdgeProxyEnv,
   type LogRecord,
 } from "../src/index.ts";
@@ -20,12 +19,12 @@ const VALID_ENV: EdgeProxyEnv = {
 
 interface CapturedCall {
   url: string;
-  init: CloudflareRequestInit;
+  init: RequestInit;
   headers: Headers;
   bodyBytes: Uint8Array | null;
 }
 
-function makeRecorder(handler: (call: CapturedCall) => Promise<Response> | Response) {
+function makeRecorder(handler: (call: CapturedCall) => Promise<Response> | Response, upstreamTimeoutMs?: number) {
   const calls: CapturedCall[] = [];
   const logs: Array<{ level: "info" | "error"; record: LogRecord }> = [];
   const proxy = createEdgeProxy({
@@ -46,6 +45,7 @@ function makeRecorder(handler: (call: CapturedCall) => Promise<Response> | Respo
     log: (level, record) => {
       logs.push({ level, record });
     },
+    upstreamTimeoutMs,
   });
   return { proxy, calls, logs };
 }
@@ -61,7 +61,7 @@ test("webhooks/github preserves exact unmodified raw bytes, signature headers, a
     assert.equal(call.init.method, "POST");
     assert.equal(call.init.redirect, "manual");
     assert.equal(call.init.cache, "no-store");
-    assert.deepEqual(call.init.cf, { cacheEverything: false, cacheTtl: 0 });
+    assert.equal(call.headers.get("accept-encoding"), "identity");
     assert.equal(call.headers.get(EDGE_ORIGIN_AUTH_HEADER), VALID_ENV.EDGE_ORIGIN_SECRET);
     assert.equal(call.headers.get("x-forwarded-host"), "leaderboard.pickyour.ai");
     assert.equal(call.headers.get("x-forwarded-proto"), "https");
@@ -78,6 +78,7 @@ test("webhooks/github preserves exact unmodified raw bytes, signature headers, a
       status: 202,
       headers: {
         "content-type": "application/json; charset=utf-8",
+        "content-encoding": "gzip",
         [EDGE_ORIGIN_AUTH_HEADER]: "must-not-echo-back",
       },
     });
@@ -101,6 +102,7 @@ test("webhooks/github preserves exact unmodified raw bytes, signature headers, a
 
   assert.equal(res.status, 202);
   assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("content-encoding"), null, "content-encoding must be stripped to prevent double-compression");
   assert.equal(res.headers.get(EDGE_ORIGIN_AUTH_HEADER), null);
   assert.deepEqual(await res.json(), { accepted: true });
   assert.equal(calls.length, 1);
@@ -111,7 +113,7 @@ test("webhooks/github preserves exact unmodified raw bytes, signature headers, a
   assert.ok(!serializedLogs.includes("should-be-stripped"));
 });
 
-test("webhooks/github rejects non-POST and payloads > 1 MiB (both declared and chunked) while admitting exact 1 MiB", async () => {
+test("webhooks/github rejects non-POST, query strings, Content-Encoding, non-JSON, and > 1 MiB payloads while admitting exact 1 MiB", async () => {
   const { proxy, calls } = makeRecorder(() => new Response(JSON.stringify({ accepted: true }), { status: 202 }));
 
   for (const method of ["GET", "PUT", "DELETE", "HEAD"]) {
@@ -119,6 +121,38 @@ test("webhooks/github rejects non-POST and payloads > 1 MiB (both declared and c
     assert.equal(res.status, 405, `${method} must be rejected`);
     assert.equal(res.headers.get("allow"), "POST");
   }
+
+  // Query string on /webhooks/github is rejected before reading body.
+  const withQuery = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/webhooks/github?foo=bar", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    }),
+    VALID_ENV,
+  );
+  assert.equal(withQuery.status, 404);
+
+  // Content-Encoding and non-JSON content types are rejected with 415 before buffering.
+  const compressed = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/webhooks/github", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-encoding": "gzip" },
+      body: "{}",
+    }),
+    VALID_ENV,
+  );
+  assert.equal(compressed.status, 415);
+
+  const wrongType = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/webhooks/github", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "{}",
+    }),
+    VALID_ENV,
+  );
+  assert.equal(wrongType.status, 415);
   assert.equal(calls.length, 0);
 
   // Declared Content-Length > 1 MiB fails closed before upstream fetch.
@@ -162,7 +196,7 @@ test("webhooks/github rejects non-POST and payloads > 1 MiB (both declared and c
   const ok = await proxy.fetch(
     new Request("https://leaderboard.pickyour.ai/webhooks/github", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json; charset=utf-8" },
       body: exactLimit,
     }),
     VALID_ENV,
@@ -172,11 +206,11 @@ test("webhooks/github rejects non-POST and payloads > 1 MiB (both declared and c
   assert.equal(calls[0]!.bodyBytes?.byteLength, WEBHOOK_MAX_BODY_BYTES);
 });
 
-test("controls/* preserves OAuth 302 manual redirect, multiple __Host-* Set-Cookie headers, Cookie, Origin, X-CSRF-Token, and forces no-store", async () => {
+test("controls/* preserves OAuth 302 manual redirect, multiple __Host-* Set-Cookie headers, Cookie, Origin, X-CSRF-Token, rewrites private Location, and forces no-store", async () => {
   const { proxy, calls, logs } = makeRecorder((call) => {
     assert.equal(call.init.redirect, "manual");
     assert.equal(call.init.cache, "no-store");
-    assert.deepEqual(call.init.cf, { cacheEverything: false, cacheTtl: 0 });
+    assert.equal(call.headers.get("accept-encoding"), "identity");
     assert.equal(call.headers.get(EDGE_ORIGIN_AUTH_HEADER), VALID_ENV.EDGE_ORIGIN_SECRET);
 
     if (call.url.endsWith("/controls/auth/login")) {
@@ -190,7 +224,8 @@ test("controls/* preserves OAuth 302 manual redirect, multiple __Host-* Set-Cook
 
     if (call.url.includes("/controls/auth/callback")) {
       assert.equal(call.headers.get("cookie"), "__Host-controls_login=login-tok-1");
-      const headers = new Headers({ location: "/account" });
+      // Also verify private backend origin in Location is rewritten to canonical public host.
+      const headers = new Headers({ location: "https://origin-backend.internal.example/account" });
       headers.append("set-cookie", "__Host-controls_login=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
       headers.append(
         "set-cookie",
@@ -224,7 +259,7 @@ test("controls/* preserves OAuth 302 manual redirect, multiple __Host-* Set-Cook
     "__Host-controls_login=login-tok-1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600",
   ]);
 
-  // 2. OAuth callback preserves multiple Set-Cookie headers and never logs query params (code/state).
+  // 2. OAuth callback preserves multiple Set-Cookie headers, rewrites private backend Location, and never logs query params.
   const cbRes = await proxy.fetch(
     new Request("https://leaderboard.pickyour.ai/controls/auth/callback?code=secret-oauth-code&state=secret-state", {
       headers: { cookie: "__Host-controls_login=login-tok-1" },
@@ -232,7 +267,7 @@ test("controls/* preserves OAuth 302 manual redirect, multiple __Host-* Set-Cook
     VALID_ENV,
   );
   assert.equal(cbRes.status, 302);
-  assert.equal(cbRes.headers.get("location"), "/account");
+  assert.equal(cbRes.headers.get("location"), "https://leaderboard.pickyour.ai/account");
   assert.equal(cbRes.headers.get("cache-control"), "no-store");
   assert.deepEqual(cbRes.headers.getSetCookie(), [
     "__Host-controls_login=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
@@ -256,6 +291,23 @@ test("controls/* preserves OAuth 302 manual redirect, multiple __Host-* Set-Cook
   assert.equal(postRes.status, 201);
   assert.equal(postRes.headers.get("cache-control"), "no-store");
   assert.deepEqual(await postRes.json(), { receiptId: "r-1" });
+
+  // 4. Unsupported methods on /controls/* and oversized Content-Length with null body are rejected before backend.
+  const badMethod = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/controls/requests", { method: "DELETE" }),
+    VALID_ENV,
+  );
+  assert.equal(badMethod.status, 405);
+  assert.equal(badMethod.headers.get("allow"), "GET, POST");
+
+  const oversizedNullBody = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/controls/requests", {
+      method: "POST",
+      headers: { "content-length": String(CONTROLS_MAX_BODY_BYTES + 1) },
+    }),
+    VALID_ENV,
+  );
+  assert.equal(oversizedNullBody.status, 413);
   assert.equal(calls.length, 3);
 
   // Verify PII/secret safety of structured logs.
@@ -265,20 +317,20 @@ test("controls/* preserves OAuth 302 manual redirect, multiple __Host-* Set-Cook
   assert.ok(!serializedLogs.includes("session-tok-2"));
   assert.ok(!serializedLogs.includes("csrf-token-xyz"));
   assert.ok(!serializedLogs.includes(VALID_ENV.EDGE_ORIGIN_SECRET!));
-  assert.equal(CONTROLS_MAX_BODY_BYTES, 1024 * 1024);
 });
 
-test("api/v1/updates streams SSE chunks without buffering and preserves Last-Event-ID", async () => {
+test("api/v1/updates streams SSE chunks without buffering, forces no-store, and preserves Last-Event-ID", async () => {
   const encoder = new TextEncoder();
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
 
   const { proxy } = makeRecorder((call) => {
     assert.equal(call.url, "https://origin-backend.internal.example/api/v1/updates?organization=Pick-Your-AI");
     assert.equal(call.headers.get("last-event-id"), "42:snap-1:v1");
+    assert.equal(call.headers.get("accept-encoding"), "identity");
     assert.equal(call.headers.get("cookie"), null);
     assert.equal(call.headers.get(EDGE_ORIGIN_AUTH_HEADER), VALID_ENV.EDGE_ORIGIN_SECRET);
     assert.equal(call.init.cache, "no-store");
-    assert.deepEqual(call.init.cf, { cacheEverything: false, cacheTtl: 0 });
+    assert.equal(call.init.signal, undefined, "SSE streams must not attach a short request timeout");
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -290,7 +342,7 @@ test("api/v1/updates streams SSE chunks without buffering and preserves Last-Eve
       status: 200,
       headers: {
         "content-type": "text/event-stream; charset=utf-8",
-        "cache-control": "no-cache",
+        "cache-control": "public, max-age=60",
       },
     });
   });
@@ -308,7 +360,7 @@ test("api/v1/updates streams SSE chunks without buffering and preserves Last-Eve
 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "text/event-stream; charset=utf-8");
-  assert.equal(res.headers.get("cache-control"), "no-cache");
+  assert.equal(res.headers.get("cache-control"), "no-store");
   assert.equal(res.headers.get("x-accel-buffering"), "no");
   assert.ok(res.body);
 
@@ -328,14 +380,38 @@ test("api/v1/updates streams SSE chunks without buffering and preserves Last-Eve
   assert.equal(end.done, true);
 });
 
-test("api/v1/* bypasses edge cache and preserves Cache-Control, ETag, If-None-Match, and status codes verbatim", async () => {
+test("api/v1/* bypasses edge cache, enforces identity encoding, handles HEAD/304/410/101/timeout safely, and preserves Cache-Control & ETag", async () => {
   const { proxy, calls } = makeRecorder((call) => {
     assert.equal(call.init.cache, "no-store");
-    assert.deepEqual(call.init.cf, { cacheEverything: false, cacheTtl: 0 });
+    assert.equal(call.headers.get("accept-encoding"), "identity");
     assert.equal(call.headers.get(EDGE_ORIGIN_AUTH_HEADER), VALID_ENV.EDGE_ORIGIN_SECRET);
     assert.equal(call.headers.get("cookie"), null);
     assert.equal(call.headers.get("authorization"), null);
 
+    if (call.url.includes("status=101")) {
+      return {
+        status: 101,
+        statusText: "Switching Protocols",
+        headers: new Headers(),
+        body: null,
+      } as unknown as Response;
+    }
+    if (call.url.includes("timeout=1")) {
+      const err = new Error("timed out");
+      err.name = "TimeoutError";
+      return Promise.reject(err);
+    }
+    if (call.init.method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": "1234",
+          etag: '"sha256-abc"',
+          "cache-control": "public, max-age=0, must-revalidate",
+        },
+      });
+    }
     if (call.headers.get("if-none-match") === '"sha256-abc"') {
       return new Response(null, {
         status: 304,
@@ -358,6 +434,7 @@ test("api/v1/* bypasses edge cache and preserves Cache-Control, ETag, If-None-Ma
       status: 200,
       headers: {
         "content-type": "application/json; charset=utf-8",
+        "content-encoding": "br",
         etag: '"sha256-abc"',
         "cache-control": "public, max-age=0, must-revalidate",
         "set-cookie": "unexpected-public-cookie=drop-me",
@@ -368,6 +445,7 @@ test("api/v1/* bypasses edge cache and preserves Cache-Control, ETag, If-None-Ma
   const okRes = await proxy.fetch(
     new Request("https://leaderboard.pickyour.ai/api/v1/boards?metric=pr_merged", {
       headers: {
+        "accept-encoding": "br, gzip",
         cookie: "__Host-controls_session=private",
         authorization: "Bearer should-strip",
       },
@@ -377,7 +455,16 @@ test("api/v1/* bypasses edge cache and preserves Cache-Control, ETag, If-None-Ma
   assert.equal(okRes.status, 200);
   assert.equal(okRes.headers.get("etag"), '"sha256-abc"');
   assert.equal(okRes.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+  assert.equal(okRes.headers.get("content-encoding"), null);
   assert.equal(okRes.headers.get("set-cookie"), null, "public API responses must never emit Set-Cookie");
+
+  const headRes = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/api/v1/boards?metric=pr_merged", { method: "HEAD" }),
+    VALID_ENV,
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get("content-length"), "1234");
+  assert.equal(await headRes.text(), "");
 
   const notModified = await proxy.fetch(
     new Request("https://leaderboard.pickyour.ai/api/v1/boards?metric=pr_merged", {
@@ -398,6 +485,22 @@ test("api/v1/* bypasses edge cache and preserves Cache-Control, ETag, If-None-Ma
   assert.equal(revoked.headers.get("cache-control"), "no-store");
   assert.deepEqual(await revoked.json(), { error: "snapshot_revoked" });
 
+  // Upstream 101 must return 502 instead of throwing RangeError 500.
+  const badStatus = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/api/v1/boards?status=101"),
+    VALID_ENV,
+  );
+  assert.equal(badStatus.status, 502);
+  assert.deepEqual(await badStatus.json(), { error: "invalid_upstream_response" });
+
+  // Upstream timeout maps cleanly to 504.
+  const timedOut = await proxy.fetch(
+    new Request("https://leaderboard.pickyour.ai/api/v1/boards?timeout=1"),
+    VALID_ENV,
+  );
+  assert.equal(timedOut.status, 504);
+  assert.deepEqual(await timedOut.json(), { error: "backend_timeout" });
+
   // Non-GET/HEAD on /api/v1/* is rejected.
   const badMethod = await proxy.fetch(
     new Request("https://leaderboard.pickyour.ai/api/v1/boards", { method: "POST", body: "{}" }),
@@ -405,16 +508,17 @@ test("api/v1/* bypasses edge cache and preserves Cache-Control, ETag, If-None-Ma
   );
   assert.equal(badMethod.status, 405);
   assert.equal(badMethod.headers.get("allow"), "GET, HEAD");
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 6);
 });
 
-test("rejects non-leaderboard hosts, unmounted paths, traversal attempts, and missing backend/secret config", async () => {
+test("rejects non-leaderboard hosts/ports, unmounted paths, encoded slash/double-slash smuggling, and unsafe backend/secret configs", async () => {
   const { proxy, calls } = makeRecorder(() => new Response("should not be reached", { status: 200 }));
 
   const rejectedNotFound = [
     "https://pickyour.ai/api/v1/health",
     "https://voicedemo.pickyour.ai/api/v1/health",
     "https://pickyour-leaderboard-edge.workers.dev/api/v1/health",
+    "https://leaderboard.pickyour.ai:8443/api/v1/health",
     "http://leaderboard.pickyour.ai/api/v1/health",
     "https://leaderboard.pickyour.ai/",
     "https://leaderboard.pickyour.ai/leaderboards/pr_merged",
@@ -432,10 +536,13 @@ test("rejects non-leaderboard hosts, unmounted paths, traversal attempts, and mi
   }
 
   for (const traversal of [
+    "https://leaderboard.pickyour.ai/api/v1//updates",
+    "https://leaderboard.pickyour.ai/api/v1/%2e%2e%2fcontrols/session",
     "https://leaderboard.pickyour.ai/api/v1/%252e%252e/controls/session",
     "https://leaderboard.pickyour.ai/controls/%252e%252e/webhooks/github",
     "https://leaderboard.pickyour.ai/api/v1/%5cfoo",
     "https://leaderboard.pickyour.ai/api/v1/%00null",
+    "https://leaderboard.pickyour.ai/api/v1/%0d%0ainject",
   ]) {
     const res = await proxy.fetch(new Request(traversal), VALID_ENV);
     assert.equal(res.status, 400, `expected 400 for ${traversal}`);
@@ -445,18 +552,24 @@ test("rejects non-leaderboard hosts, unmounted paths, traversal attempts, and mi
     { ...VALID_ENV, BACKEND_ORIGIN: "" },
     { ...VALID_ENV, BACKEND_ORIGIN: "http://insecure.example" },
     { ...VALID_ENV, BACKEND_ORIGIN: "https://leaderboard.pickyour.ai" },
+    { ...VALID_ENV, BACKEND_ORIGIN: "https://leaderboard.pickyour.ai." },
+    { ...VALID_ENV, BACKEND_ORIGIN: "https://www.leaderboard.pickyour.ai" },
+    { ...VALID_ENV, BACKEND_ORIGIN: "https://localhost" },
+    { ...VALID_ENV, BACKEND_ORIGIN: "https://127.0.0.1" },
+    { ...VALID_ENV, BACKEND_ORIGIN: "https://169.254.169.254" },
+    { ...VALID_ENV, BACKEND_ORIGIN: "https://[::1]" },
     { ...VALID_ENV, BACKEND_ORIGIN: "https://user:pass@origin.example" },
     { ...VALID_ENV, EDGE_ORIGIN_SECRET: "" },
     { ...VALID_ENV, EDGE_ORIGIN_SECRET: "bad\r\nheader" },
   ]) {
     const res = await proxy.fetch(new Request("https://leaderboard.pickyour.ai/api/v1/health"), badEnv);
-    assert.equal(res.status, 503);
+    assert.equal(res.status, 503, `expected 503 for BACKEND_ORIGIN=${badEnv.BACKEND_ORIGIN}`);
   }
 
   assert.equal(calls.length, 0, "rejected/misconfigured requests must never contact backend");
 });
 
-test("cloudflare.config.ts enforces cf-only routing, workersDev=false, previewUrls=false, and PII-safe observability", async () => {
+test("cloudflare.config.ts enforces cf-only routing, workersDev=false, previewUrls=false, secret BACKEND_ORIGIN, and PII-safe observability", async () => {
   const configText = await readFile(new URL("../cloudflare.config.ts", import.meta.url), "utf8");
   for (const expected of [
     'from "cf/config"',
@@ -471,7 +584,7 @@ test("cloudflare.config.ts enforces cf-only routing, workersDev=false, previewUr
     "redactQueryString: true",
     "traces: {",
     "EDGE_ORIGIN_SECRET: bindings.secret()",
-    "BACKEND_ORIGIN: bindings.text(",
+    "BACKEND_ORIGIN: bindings.secret()",
   ]) {
     assert.ok(configText.includes(expected), `cloudflare.config.ts missing expected setting: ${expected}`);
   }

@@ -1,4 +1,4 @@
-const relativeServicePath = /^(?:\/(?!\/))?[A-Za-z0-9_-][A-Za-z0-9/_-]*$/;
+const relativeServicePath = /^(?:\/)?[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/;
 
 export const allowedProductionViteEnvKeys = new Set([
   "VITE_PUBLIC_API_BASE",
@@ -6,6 +6,8 @@ export const allowedProductionViteEnvKeys = new Set([
   "VITE_UI_MODE",
   "VITE_ALLOW_INDEXING",
 ]);
+
+export const builtinViteEnvKeys = new Set(["BASE_URL", "MODE", "DEV", "PROD", "SSR"]);
 
 function validateServiceBase(raw: string, envName: string): { value: string; origin: string | null } {
   // Relative paths resolve against the document origin in the public API client.
@@ -29,7 +31,10 @@ function validateServiceBase(raw: string, envName: string): { value: string; ori
     url.search ||
     url.hash ||
     !/^[a-z0-9.-]+$/i.test(url.hostname) ||
-    !/^\/(?!\/)[A-Za-z0-9/_-]+$/.test(url.pathname)
+    url.hostname.startsWith(".") ||
+    url.hostname.endsWith(".") ||
+    url.hostname.includes("..") ||
+    !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(url.pathname)
   ) {
     throw invalid();
   }
@@ -82,12 +87,12 @@ export function assertProductionUiMode(raw: string | undefined): void {
   throw new Error(`Invalid VITE_UI_MODE: expected "api" or unset in production builds, got "${raw}"`);
 }
 
-/** Reject unexpected VITE_* keys so credentials or private flags cannot leak into client bundles. */
+/** Reject unexpected client env keys so credentials or private flags cannot leak into bundles. */
 export function assertAllowedProductionViteEnvKeys(env: Record<string, string | undefined>): void {
   for (const key of Object.keys(env)) {
-    if (key.startsWith("VITE_") && !allowedProductionViteEnvKeys.has(key)) {
+    if (!builtinViteEnvKeys.has(key) && !allowedProductionViteEnvKeys.has(key)) {
       throw new Error(
-        `Disallowed VITE_* build environment variable "${key}": only non-secret public build flags ` +
+        `Disallowed build environment variable "${key}": only non-secret public build flags ` +
           `(${[...allowedProductionViteEnvKeys].join(", ")}) may enter the frontend bundle.`,
       );
     }
