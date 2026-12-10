@@ -166,7 +166,7 @@ test("wall visits continued ties and every unranked contributor page before adop
     await expect(page.getByRole("link", { name: "Wall contributor 01", exact: true })).toBeVisible();
     await expect(page.locator(".api-wall-table tbody tr")).toHaveCount(6);
     api.next();
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.getByText("Update held: wall-2. Applies after the full page cycle.")).toBeVisible();
     await next(page);
     await expect(
@@ -277,7 +277,7 @@ test("same-page source-health changes receive coalesced announcements without re
       });
     });
     api.stale();
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.locator(".api-wall-health")).toHaveText("STALE OR DEGRADED DATA");
     await page.clock.runFor(999);
     await expect(announcement).toHaveText(originalAnnouncement!);
@@ -286,12 +286,12 @@ test("same-page source-health changes receive coalesced announcements without re
     const messages = () =>
       page.evaluate(() => (window as Window & { wallAnnouncements?: string[] }).wallAnnouncements!);
     expect(await messages()).toHaveLength(1);
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.getByRole("button", { name: "Next page", exact: true })).toBeEnabled();
     await page.clock.runFor(2000);
     expect(await messages()).toHaveLength(1);
     api.recoverHealth();
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.locator(".api-wall-health")).toHaveText("Recently reconciled");
     await page.clock.runFor(1000);
     await expect(announcement).toContainText("Source health: recently reconciled.");
@@ -315,10 +315,10 @@ for (const stage of ["board", "contributors"] as const) {
         await expect(page.getByRole("heading", { name: "Contributors in this scope", exact: true })).toBeVisible();
       }
       api.publishBetweenHealthAndContent();
-      await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+      await page.getByRole("button", { name: "Recheck controls" }).click();
       await expect(page.getByRole("alert")).toContainText("wall_publication_changed_during_read");
       await expect(page.getByRole("link", { name: /Wall contributor/ })).toHaveCount(0);
-      await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+      await page.getByRole("button", { name: "Recheck controls" }).click();
       await expect(page.getByRole("alert")).toHaveCount(0);
       await expect(provenance(page)).toContainText("Snapshot wall-1");
       await expect(page.getByText("Update held: wall-2. Applies after the full page cycle.")).toBeVisible();
@@ -472,12 +472,12 @@ test("a real 20-second page boundary waits for its coincident privacy read inste
     // the real minimum page boundary, then let the periodic poll overlap it.
     await page.goto(wall("cycle", "&format=landscape").replace("interval=30", "interval=20"));
     await expect(page.locator(".api-wall-page")).toContainText("Page 1");
-    await page.getByRole("button", { name: "Recheck current publication controls" }).focus();
+    await page.getByRole("button", { name: "Recheck controls" }).focus();
     await page.mouse.move(0, 0);
     await expect(page.locator(".api-wall-state")).toContainText("Automatic page boundaries");
     await page.waitForTimeout(Math.max(0, 18_000 - (await page.evaluate(() => performance.now()))));
     api.delayReads(1_500);
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.locator(".api-wall-state")).toContainText("Rechecking controls");
     await expect(page.locator(".api-wall-page")).toContainText("Page 2", { timeout: 15_000 });
     await expect(page.locator(".api-wall-page")).toContainText("Rank 1 continues");
@@ -536,7 +536,7 @@ test("expired cursors recover at the same pin, while revoked snapshots recover o
       await expect(page.getByRole("link", { name: "Wall contributor 01", exact: true })).toBeVisible();
       await next(page);
       api.suppress();
-      await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+      await page.getByRole("button", { name: "Recheck controls" }).click();
       await expect(page.getByRole("alert")).toContainText("cursor_policy_changed_refetch");
       await expect(page.getByRole("link", { name: /Wall contributor/ })).toHaveCount(0);
       const recoveryRead = page.waitForResponse(
@@ -549,7 +549,7 @@ test("expired cursors recover at the same pin, while revoked snapshots recover o
       await expect(page.locator(".api-wall-page")).toContainText("Page 1");
       api.next();
       api.revoke();
-      await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+      await page.getByRole("button", { name: "Recheck controls" }).click();
       await expect(page.getByRole("alert")).toContainText("snapshot_revoked_refetch");
       await expect(page.getByRole("link", { name: /Wall contributor/ })).toHaveCount(0);
       const calls = api.calls.length;
@@ -628,14 +628,14 @@ for (const publicationRace of [false, true]) {
       await expect(page.locator(".api-wall-page")).toContainText("Page 3");
       await expect(provenance(page)).toContainText("wall-1");
       if (publicationRace) api.publishBetweenHealthAndContent();
-      await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+      await page.getByRole("button", { name: "Recheck controls" }).click();
       if (publicationRace) {
         await expect(page.getByRole("alert")).toContainText("wall_publication_changed_during_read");
         await expect(page.locator(".api-wall-table")).toHaveCount(0);
         await expect(page.locator(".api-wall-roll")).toHaveCount(0);
         await expect(page.getByRole("link", { name: /^Wall contributor/ })).toHaveCount(0);
         await expect(provenance(page)).toHaveCount(0);
-        await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+        await page.getByRole("button", { name: "Recheck controls" }).click();
       }
       await expect(page.getByRole("button", { name: "Next page", exact: true })).toBeEnabled();
       await expect(page.getByRole("alert")).toHaveCount(0);
@@ -703,3 +703,22 @@ for (const projects of [[], ["PVT_A", "PVT_B="]]) {
     }
   });
 }
+
+test("wall choices keep the failed read and Retry focus while it is retried", async ({ page }) => {
+  const api = await service(page);
+  try {
+    api.fail();
+    await page.goto("/live?ui=api");
+    const retry = page.getByRole("button", { name: "Retry public read", exact: true });
+    await expect(retry).toBeVisible();
+    const release = api.holdHealth();
+    await retry.press("Enter");
+    await expect(page.getByRole("status").filter({ hasText: "Loading public wall choices" })).toBeVisible();
+    await expect(retry).toBeFocused();
+    release();
+    await expect(page.getByText("Loading public wall choices…")).toHaveCount(0);
+    await expect(retry).toBeFocused();
+  } finally {
+    await api.close();
+  }
+});

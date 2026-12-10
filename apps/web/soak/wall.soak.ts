@@ -177,7 +177,7 @@ test("real elapsed wall display, bounded resources and recovery", async ({ runti
       await expect(contributors(page).first()).toBeVisible({ timeout: 65_000 });
     };
     const releaseReading = async () => {
-      await page.getByRole("button", { name: "Recheck current publication controls" }).focus();
+      await page.getByRole("button", { name: "Recheck controls" }).focus();
       await page.mouse.move(0, 0);
     };
     const pause = async (kind: "suppression" | "cursor" | "revocation") => {
