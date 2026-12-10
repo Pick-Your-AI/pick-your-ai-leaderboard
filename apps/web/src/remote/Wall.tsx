@@ -102,6 +102,7 @@ export function RemoteWall() {
 function WallConfigurator({ base, selected, options }: { base: string; selected: Selection; options: WallOptions }) {
   const [loaded, setLoaded] = useState<{ registry: MetricRegistry; status: Health } | null>(null);
   const [error, setError] = useState<ReadFailure | null>(null);
+  const [reading, setReading] = useState(true);
   const [retry, setRetry] = useState(0);
   const [mode, setMode] = useState<WallMode>(selected.snapshot ? "frozen" : "cycle");
   const [boards, setBoards] = useState<string[]>(options.boards ?? []);
@@ -110,7 +111,8 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
   const [copied, setCopied] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    setError(null);
+    // A failed read stays on screen while it is retried, so Retry keeps keyboard focus.
+    setReading(true);
     void Promise.all([
       request(base, "metrics", new URLSearchParams(), controller.signal).then(catalog),
       request(base, "health", parameters(selected), controller.signal).then((value) => health(value, selected)),
@@ -121,6 +123,8 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
           throw new ReadFailure(409, "metric_definition_unavailable");
         wallBoards(registry, options.boards);
         setLoaded({ registry, status });
+        setError(null);
+        setReading(false);
         if (!options.boards)
           setBoards(
             getLeadMetrics("wall", registry)
@@ -132,6 +136,7 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
         if (!controller.signal.aborted) {
           controller.abort();
           setLoaded(null);
+          setReading(false);
           setError(failure instanceof ReadFailure ? failure : new ReadFailure(503, "public_read_unavailable"));
         }
       });
@@ -167,7 +172,7 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
             Change the exact source scope on a public board
           </a>
         </p>
-        {!loaded && !error && <p role="status">Loading public wall choices…</p>}
+        {reading && <p role="status">Loading public wall choices…</p>}
         {error && (
           <>
             <Failure error={error} />
@@ -651,12 +656,7 @@ function WallDisplay({
             <button type="button" className="button button-ghost" disabled={!frame || reading} onClick={advance}>
               Next page
             </button>
-            <button
-              type="button"
-              className="button button-ghost"
-              aria-label="Recheck current publication controls"
-              onClick={refresh}
-            >
+            <button type="button" className="button button-ghost" onClick={refresh}>
               Recheck controls
             </button>
             {mode !== "frozen" && (

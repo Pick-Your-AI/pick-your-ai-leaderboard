@@ -204,7 +204,7 @@ test("a failed wall retains only its dated snapshot reference and retries the fr
     await expect(actor).toBeVisible();
     api.next();
     api.fail();
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.getByText("PUBLIC READ LOST — DISPLAY CLEARED", { exact: true })).toBeVisible();
     const error = page.getByRole("alert");
     await expect(error.getByRole("heading", { name: "Last verified snapshot", exact: true })).toBeVisible();
