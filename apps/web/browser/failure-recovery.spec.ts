@@ -204,7 +204,7 @@ test("a failed wall retains only its dated snapshot reference and retries the fr
     await expect(actor).toBeVisible();
     api.next();
     api.fail();
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.getByText("PUBLIC READ LOST — DISPLAY CLEARED", { exact: true })).toBeVisible();
     const error = page.getByRole("alert");
     await expect(error.getByRole("heading", { name: "Last verified snapshot", exact: true })).toBeVisible();
@@ -317,4 +317,26 @@ test("an initially missing pinned snapshot has no invented data or previous rece
   } finally {
     await api.close();
   }
+});
+
+test("Retry keeps keyboard focus while a repeated failure is rechecked", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/v1/**", async (route) => {
+    reads += 1;
+    await route.fulfill({ status: 503, json: { error: "public_read_unavailable" } });
+  });
+  await page.goto("/contributors?ui=api");
+  const retry = page.getByRole("alert").getByRole("button", { name: "Retry this selection", exact: true });
+  await retry.focus();
+  const before = reads;
+  await page.keyboard.press("Enter");
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  await expect(page.getByText("Rechecking…")).toHaveCount(0);
+  await expect(retry).toBeFocused();
+  // The scheduled recheck must not take focus either.
+  const scheduled = reads;
+  await page.clock.runFor(20_000);
+  await expect.poll(() => reads).toBeGreaterThan(scheduled);
+  await expect(page.getByText("Rechecking…")).toHaveCount(0);
+  await expect(retry).toBeFocused();
 });

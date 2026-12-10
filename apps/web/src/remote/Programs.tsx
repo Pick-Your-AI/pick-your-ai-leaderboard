@@ -12,11 +12,11 @@ export function Programs({
 }: {
   directory: ProgramDirectory;
   program: ProgramRecord | null;
-  registry: MetricRegistry;
+  registry: MetricRegistry | null;
   selected: Selection;
 }) {
   const entries = program ? [program] : directory.programs;
-  const departments = getRegistryDepartments(registry);
+  const departments = registry ? getRegistryDepartments(registry) : [];
   const context = selected.context ?? "event";
   const href = (
     path: string,
@@ -156,6 +156,11 @@ export function Programs({
                   </li>
                 ))}
               </ul>
+            ) : !registry ? (
+              <p>
+                Category links cannot be shown because the measure registry could not be read. No replacement categories
+                are inferred.
+              </p>
             ) : (
               <p>Category navigation is unavailable in the served registry; no replacement categories are inferred.</p>
             )}
