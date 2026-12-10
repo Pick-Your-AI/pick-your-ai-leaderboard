@@ -1,0 +1,71 @@
+# Hardened single-instance systemd unit for the Pick Your AI Leaderboard Node.js 24 backend (issue #48).
+# Install at: /etc/systemd/system/leaderboard.service
+#
+# Required host permissions before enabling:
+#   - /etc/leaderboard/secrets.env          0600 root:root (systemd reads EnvironmentFile as root)
+#   - /etc/leaderboard/github-app.pem       0600 leaderboard:leaderboard
+#   - /etc/leaderboard/host-config.json     0640 root:leaderboard
+#   - /etc/leaderboard/ca-certificate.crt   0644 root:leaderboard
+#   - /var/lib/leaderboard/                 0750 root:leaderboard
+#   - /var/lib/leaderboard/controls/        0700 leaderboard:leaderboard (controls.sqlite 0600)
+#   - /var/lib/leaderboard/checkpoints/     0700 leaderboard:leaderboard
+#   - /var/lib/leaderboard/checkpoint-authority/ 0700 leaderboard:leaderboard
+#
+# CRITICAL INVARIANT: Never convert this unit into a multi-instance (@) template or run >1 replica.
+# ControlStore (node:sqlite) and FileCheckpointStore rely on single-process synchronization.
+
+[Unit]
+Description=Pick Your AI Leaderboard Single-Process Production Host (Node.js 24)
+Documentation=https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/blob/main/docs/hosting-architecture.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=leaderboard
+Group=leaderboard
+WorkingDirectory=/opt/leaderboard/current
+# Read as root before dropping privileges to User=leaderboard; enforce chmod 0600 root:root
+EnvironmentFile=/etc/leaderboard/secrets.env
+
+# Resolve /opt/leaderboard/current symlink before exec so Node PID 1 runs the canonical release path
+ExecStart=/bin/sh -c 'rel=$(readlink -f /opt/leaderboard/current) && exec /usr/bin/node "$rel/infra/host/server.mjs"'
+
+# Bounded graceful drain: SIGTERM stops new work, drains in-flight batches and HTTP listeners,
+# then closes SQLite and PostgreSQL pools cleanly before exit.
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=90s
+Restart=on-failure
+RestartSec=5s
+
+# Strict filesystem and privilege isolation
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/leaderboard
+InaccessiblePaths=/etc/leaderboard/tls /etc/leaderboard/backup /etc/leaderboard/nginx-origin-secret.conf
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+# Node.js V8 JIT requires RWX memory pages
+MemoryDenyWriteExecute=false
+
+LimitNOFILE=4096
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=leaderboard
+
+[Install]
+WantedBy=multi-user.target
