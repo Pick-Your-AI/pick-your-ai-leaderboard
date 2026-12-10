@@ -145,9 +145,14 @@ def run_verify(
 
 
 class StaticDeployWorkflowContractTests(unittest.TestCase):
-    def test_deploy_static_is_manual_only_with_pinned_actions_and_auto_restore(self):
+    def test_deploy_static_follows_checked_builds_with_pinned_actions_and_auto_restore(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("on:\n  workflow_dispatch:", text)
+        self.assertIn(
+            "on:\n  workflow_run:\n    workflows: [Prepare checked site build]\n"
+            "    types: [completed]\n    branches: [main]\n  workflow_dispatch:",
+            text,
+        )
+        self.assertNotRegex(text, r"(?m)^\s+pull_request:")
         self.assertNotRegex(text, r"(?m)^\s+push:")
         self.assertNotIn("pull_request_target", text)
         self.assertNotIn("continue-on-error", text)
@@ -164,6 +169,12 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
 
         for expected in (
             "github.actor == github.triggering_actor",
+            "github.event.workflow_run.conclusion == 'success'",
+            "github.event.workflow_run.path == '.github/workflows/prepare-site.yml'",
+            "github.event.workflow_run.head_branch == 'main'",
+            "github.event.workflow_run.head_repository.full_name == github.repository",
+            "needs.select-build.result == 'success'",
+            "identical | behind) deploy=false",
             "vars.DEPLOY_DISPATCHERS",
             "leaderboard-production-static",
             "scripts/deploy/verify-provenance.py",
@@ -229,6 +240,14 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
                 result = subprocess.run(["bash", str(SETUP_SSH)], env=env, capture_output=True, text=True, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("setup-ssh: invalid", result.stderr)
+
+    def test_setup_ssh_host_block_retries_connection_attempts(self):
+        # Every ssh/rsync step must retry a failed TCP connection, because the
+        # deploy commands are not wrapped in a retry loop (activate is not repeatable).
+        text = SETUP_SSH.read_text(encoding="utf-8")
+        block = re.search(r"(?ms)^Host pyai-leaderboard\n(?P<body>(?:  .*\n)+)", text)
+        self.assertIsNotNone(block)
+        self.assertIn("ConnectionAttempts 3", block.group("body"))
 
     def test_deployment_doc_covers_cpanel_setup_and_isolation(self):
         text = DEPLOYMENT_DOC.read_text(encoding="utf-8")
