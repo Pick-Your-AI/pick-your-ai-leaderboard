@@ -135,9 +135,14 @@ def run_verify(
 
 
 class StaticDeployWorkflowContractTests(unittest.TestCase):
-    def test_deploy_static_is_manual_only_with_pinned_actions_and_auto_restore(self):
+    def test_deploy_static_follows_checked_builds_with_pinned_actions_and_auto_restore(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("on:\n  workflow_dispatch:", text)
+        self.assertIn(
+            "on:\n  workflow_run:\n    workflows: [Prepare checked site build]\n"
+            "    types: [completed]\n    branches: [main]\n  workflow_dispatch:",
+            text,
+        )
+        self.assertNotRegex(text, r"(?m)^\s+pull_request:")
         self.assertNotRegex(text, r"(?m)^\s+push:")
         self.assertNotIn("pull_request_target", text)
         self.assertNotIn("continue-on-error", text)
@@ -154,6 +159,12 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
 
         for expected in (
             "github.actor == github.triggering_actor",
+            "github.event.workflow_run.conclusion == 'success'",
+            "github.event.workflow_run.path == '.github/workflows/prepare-site.yml'",
+            "github.event.workflow_run.head_branch == 'main'",
+            "github.event.workflow_run.head_repository.full_name == github.repository",
+            "needs.select-build.result == 'success'",
+            "identical | behind) deploy=false",
             "vars.DEPLOY_DISPATCHERS",
             "leaderboard-production-static",
             "scripts/deploy/verify-provenance.py",

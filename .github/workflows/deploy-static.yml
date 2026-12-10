@@ -1,15 +1,20 @@
 name: Deploy static site (GoDaddy)
 
-# Manual static frontend deployment to GoDaddy cPanel hosting for https://leaderboard.pickyour.ai.
-# Automatic production deployments remain disabled per docs/hosting-architecture.md until launch
-# acceptance (#131). Every deploy must explicitly reference a checked build candidate produced by
-# `.github/workflows/prepare-site.yml` and pass full build-provenance.json SHA-256 verification.
+# Static frontend deployment to GoDaddy cPanel hosting for https://leaderboard.pickyour.ai.
+# Automatic: push to main -> runtime-ci.yml -> prepare-site.yml -> this workflow. A build that is
+# not newer than the live release is skipped. Backend deployment and launch acceptance (#131) are
+# separate. Every deploy uses a checked build candidate produced by
+# `.github/workflows/prepare-site.yml` and passes full build-provenance.json SHA-256 verification.
 #
 # Manual dispatch is gated to main and actors listed in the DEPLOY_DISPATCHERS repository variable.
 # Supports rolling back to any retained GoDaddy release via `rollback_to=<full 40-char sha>`.
 # Runbook: docs/DEPLOYMENT.md
 
 on:
+  workflow_run:
+    workflows: [Prepare checked site build]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       source_sha:
@@ -33,14 +38,67 @@ permissions:
   contents: read
 
 jobs:
+  select-build:
+    name: select checked build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.triggering_actor &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'workflow_run' &&
+        github.event.workflow_run.path == '.github/workflows/prepare-site.yml' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' &&
+        !inputs.rollback_to &&
+        contains(format(',{0},', vars.DEPLOY_DISPATCHERS), format(',{0},', github.triggering_actor))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      source_sha: ${{ steps.select.outputs.source_sha }}
+      prepare_run_id: ${{ steps.select.outputs.prepare_run_id }}
+      artifact_name: ${{ steps.select.outputs.artifact_name }}
+    steps:
+      - name: Select the build to deploy
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_SHA: ${{ inputs.source_sha }}
+          INPUT_RUN_ID: ${{ inputs.prepare_run_id }}
+          INPUT_ARTIFACT: ${{ inputs.artifact_name }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          sha="$INPUT_SHA" run_id="$INPUT_RUN_ID" artifact="$INPUT_ARTIFACT"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            # The prepare run's head_sha is main's tip when it started, not necessarily the commit it
+            # built, so take the source commit from the artifact name. Provenance checks confirm it.
+            run_id="$TRIGGER_RUN_ID"
+            names="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .name')"
+            pattern="^site-build-[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*-${run_id}-${TRIGGER_RUN_ATTEMPT}\$"
+            artifact="$(grep -E "$pattern" <<<"$names" || true)"
+            [[ "$artifact" =~ ^site-build-([0-9a-f]{40})-[0-9-]+$ ]] || {
+              echo "Expected exactly one site-build artifact from run ${run_id} attempt ${TRIGGER_RUN_ATTEMPT}" >&2
+              exit 1
+            }
+            sha="${BASH_REMATCH[1]}"
+          fi
+          {
+            echo "source_sha=$sha"
+            echo "prepare_run_id=$run_id"
+            echo "artifact_name=$artifact"
+          } >>"$GITHUB_OUTPUT"
+
   deploy-static:
     name: deploy static (GoDaddy)
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' &&
-      inputs.rollback_to == '' &&
-      github.actor == github.triggering_actor &&
-      contains(format(',{0},', vars.DEPLOY_DISPATCHERS), format(',{0},', github.triggering_actor))
+    needs: select-build
+    # select-build carries the trigger, branch and actor gates; a skip there skips this job.
+    if: needs.select-build.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -53,9 +111,9 @@ jobs:
       group: leaderboard-production-static
       cancel-in-progress: false
     env:
-      SOURCE_SHA: ${{ inputs.source_sha }}
-      PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
-      ARTIFACT_NAME_INPUT: ${{ inputs.artifact_name }}
+      SOURCE_SHA: ${{ needs.select-build.outputs.source_sha }}
+      PREPARE_RUN_ID: ${{ needs.select-build.outputs.prepare_run_id }}
+      ARTIFACT_NAME_INPUT: ${{ needs.select-build.outputs.artifact_name }}
       PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
       GODADDY_HOST: ${{ vars.GODADDY_HOST }}
     steps:
@@ -160,7 +218,7 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.prepare_run_id }}
+          run-id: ${{ needs.select-build.outputs.prepare_run_id }}
           name: ${{ steps.resolve.outputs.artifact_name }}
           path: ${{ runner.temp }}/site-build
 
@@ -188,7 +246,32 @@ jobs:
           USER_NAME: ${{ vars.GODADDY_USERNAME }}
         run: bash scripts/deploy/setup-ssh.sh
 
+      # Two CI runs can finish out of order. Never replace the live release with an older commit
+      # automatically; a manual dispatch may.
+      - name: Check the build is newer than the live release
+        id: freshness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          deploy=true
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            live="$(ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh | tr -d '\r' | sed -n 's/^current=//p')"
+            if [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+              relation="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${live}...${SOURCE_SHA}" --jq .status)"
+              echo "Build $SOURCE_SHA is $relation relative to live $live"
+              case "$relation" in
+                ahead) ;;
+                identical | behind) deploy=false ;;
+                *) echo "Live release and build have diverged; deploy manually" >&2; exit 1 ;;
+              esac
+            fi
+          fi
+          echo "deploy=$deploy" >>"$GITHUB_OUTPUT"
+
       - name: Upload release to ~/leaderboard-releases/<sha>
+        if: steps.freshness.outputs.deploy == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -200,16 +283,19 @@ jobs:
           ssh pyai-leaderboard 'bash -s' -- finalize "$SOURCE_SHA" < scripts/deploy/remote-release.sh
 
       - name: Validate release on host
+        if: steps.freshness.outputs.deploy == 'true'
         shell: bash
         run: ssh pyai-leaderboard 'bash -s' -- validate "$SOURCE_SHA" < scripts/deploy/remote-release.sh
 
       - name: Activate release
         id: activate
+        if: steps.freshness.outputs.deploy == 'true'
         shell: bash
         run: ssh pyai-leaderboard 'bash -s' -- activate "$SOURCE_SHA" < scripts/deploy/remote-release.sh
 
       - name: Verify live site
         id: verify
+        if: steps.freshness.outputs.deploy == 'true'
         shell: bash
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -228,7 +314,7 @@ jobs:
           ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh
 
       - name: Prune old releases (keep 5)
-        if: success()
+        if: success() && steps.freshness.outputs.deploy == 'true'
         shell: bash
         run: ssh pyai-leaderboard 'bash -s' -- prune 5 < scripts/deploy/remote-release.sh
 
