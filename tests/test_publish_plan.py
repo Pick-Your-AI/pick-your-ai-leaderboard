@@ -272,6 +272,39 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(urls=urls), self.assertRaises(PublicationError):
                 publication_bindings({"issue_urls": urls}, self.specs, REPO)
 
+    def test_malformed_historical_bindings_raise_publication_error(self):
+        for publication in [[], "x", {"issue_urls": []}, {"issue_urls": "x"},
+                            {"issue_urls": {"LB": 1}}, {"issue_urls": {"LB": None}},
+                            {"issue_urls": {"LB": ["x"]}}, {"issue_urls": {"LB": {}}},
+                            {"issue_urls": {"LB": {"url": 1}}}]:
+            with self.subTest(publication=publication), self.assertRaises(PublicationError):
+                publication_bindings(publication, self.specs, REPO)
+        for value in [REPO + "/issues/7", {"url": REPO + "/issues/7"},
+                      {"html_url": REPO + "/issues/7"}]:
+            with self.subTest(value=value):
+                bindings = publication_bindings({"issue_urls": {"LB": value}}, self.specs, REPO)
+                self.assertEqual({"LB": {"number": 7}}, bindings)
+
+    def test_cli_rejects_malformed_historical_bindings_without_traceback(self):
+        inventory_file = Path(self.temp.name) / "inventory.json"
+        publication_file = Path(self.temp.name) / "publication.json"
+        backlog_file = Path(self.temp.name) / "backlog.json"
+        inventory_file.write_text(json.dumps(self.adapter.inventory()))
+        backlog_file.write_text(json.dumps({"program": self.specs[0],
+            "epics": [{**self.specs[1], "work_packages": [self.specs[2]]}]}))
+        args = [sys.executable, str(ROOT / "scripts/publish_plan.py"), "--inventory", str(inventory_file),
+                "--publication", str(publication_file), "--backlog", str(backlog_file)]
+        for issue_urls in [["secret-marker"], {"LB": ["secret-marker"]}]:
+            with self.subTest(issue_urls=issue_urls):
+                payload = json.dumps({"repository_url": REPO, "issue_urls": issue_urls})
+                publication_file.write_text(payload)
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertEqual("", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("secret-marker", result.stderr)
+                self.assertEqual(payload, publication_file.read_text())
+
     def test_wrong_native_parent_or_root_parent_never_reparents(self):
         self.apply()
         for index, parent in [(0, 2), (1, 999), (2, 1)]:
