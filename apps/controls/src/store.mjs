@@ -92,7 +92,7 @@ export class ControlStore {
     this.db = new DatabaseSync(filename);
     chmodSync(filename, 0o600);
     this.db.exec(
-      "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS controls_state (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL); CREATE TABLE IF NOT EXISTS controls_publication (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);",
+      "PRAGMA busy_timeout=5000; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS controls_state (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL); CREATE TABLE IF NOT EXISTS controls_publication (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);",
     );
     this.db.prepare("INSERT OR IGNORE INTO controls_state VALUES(1,?)").run(JSON.stringify(fresh()));
     this.db
