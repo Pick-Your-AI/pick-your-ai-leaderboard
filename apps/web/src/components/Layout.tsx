@@ -109,7 +109,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title: 
             Contributions, with evidence. No overall score, no streaks.{" "}
             <ScopedLink to="/methodology">How counting works</ScopedLink> ·{" "}
             <ScopedLink to="/corrections">Corrections</ScopedLink> ·{" "}
-            <ScopedLink to="/prototype">Prototype guide</ScopedLink>
+            <ScopedLink to="/prototype">Prototype guide</ScopedLink> · <a href="/?ui=api">Leave the prototype</a>
           </p>
           <p className="muted">
             Browsing is anonymous. A user-account event does not establish manual authorship or the absence of AI
