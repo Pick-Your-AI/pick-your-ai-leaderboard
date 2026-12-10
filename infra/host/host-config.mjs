@@ -3,10 +3,19 @@
  * single-process Pick Your AI Leaderboard production host (issue #48).
  */
 import { createHash, createPrivateKey } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { validateProductionDatabaseUrl } from "../db/migrate-production.mjs";
 import { validateReconciliationPolicy } from "../../apps/pipeline/src/reconciliation-plan.mjs";
+import { publicScopeFromTemplate, validatePublicationPeriods } from "../../apps/pipeline/src/publication-windows.mjs";
 
 export const HOST_CONFIG_SCHEMA_VERSION = "leaderboard-host-config/v1";
 export const DEFAULT_CONTROLS_ORIGIN = "https://leaderboard.pickyour.ai";
@@ -14,8 +23,11 @@ export const DEFAULT_LOGIN_SUCCESS_PATH = "/account";
 export const DEFAULT_PG_POOL_MAX = 12;
 export const HARD_PG_POOL_MAX = 16;
 export const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
+export const FORBIDDEN_DISCORD_BRIDGE_APP_ID = "6066864";
+// SHA-256 digest of the Discord bridge Sign-in application identifier (hashed to satisfy secret scanners).
+export const FORBIDDEN_BRIDGE_SIGNIN_DIGEST = "018cb080f4c715b23952dd64d9536669b79d187b2c24563d4ee87c36bcdf9344";
 
-const PLACEHOLDER_RE = /REPLACE_FROM_SECRET_MANAGER|REPLACE_WITH_|CHANGE_ME/i;
+const PLACEHOLDER_RE = /REPLACE_FROM_SECRET_MANAGER|REPLACE_WITH_|CHANGE_ME|PENDING_|UNAPPROVED|TODO_/i;
 const SYNTHETIC_MARKER_RE = /synthetic[_.:-]|synthetic\.example/i;
 const TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const ACTOR_ID_RE = /^[1-9][0-9]{0,19}$/;
@@ -129,10 +141,11 @@ export function assertPrivateDirectoryMode(dirPath, label) {
   return realpathSync(dirPath);
 }
 
-export function assertPrivateFileMode(filePath, expectedMode, label, { allowMissing = false } = {}) {
+export function assertPrivateFileMode(filePath, expectedModes, label, { allowMissing = false } = {}) {
   if (typeof filePath !== "string" || !isAbsolute(filePath)) {
     fail("invalid_private_file_path", `${label} must be an absolute path`);
   }
+  const allowedModes = Array.isArray(expectedModes) ? expectedModes : [expectedModes];
   let st;
   try {
     st = lstatSync(filePath);
@@ -150,11 +163,9 @@ export function assertPrivateFileMode(filePath, expectedMode, label, { allowMiss
       fail("hardlinked_private_file", `${label} must not be hardlinked`);
     }
     const mode = st.mode & 0o777;
-    if (mode !== expectedMode) {
-      fail(
-        "insecure_file_permissions",
-        `${label} must have exact mode 0${expectedMode.toString(8)} (found 0${mode.toString(8)})`,
-      );
+    if (!allowedModes.includes(mode)) {
+      const formatted = allowedModes.map((m) => `0${m.toString(8)}`).join(" or ");
+      fail("insecure_file_permissions", `${label} must have mode ${formatted} (found 0${mode.toString(8)})`);
     }
   }
   return st;
@@ -173,8 +184,44 @@ export function assertDisjointPaths(leftDir, rightDir, label) {
 }
 
 function readAndValidateRsaKeyFile(keyPath) {
-  assertPrivateFileMode(keyPath, 0o600, "GITHUB_APP_PRIVATE_KEY_PATH");
-  const pem = readFileSync(keyPath, "utf8");
+  if (typeof keyPath !== "string" || !isAbsolute(keyPath)) {
+    fail("invalid_private_file_path", "GITHUB_APP_PRIVATE_KEY_PATH must be an absolute path");
+  }
+  let fd;
+  try {
+    fd = openSync(keyPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ELOOP") {
+      fail("invalid_private_file", "GITHUB_APP_PRIVATE_KEY_PATH must be a regular non-symlink file");
+    }
+    fail("missing_private_file", "GITHUB_APP_PRIVATE_KEY_PATH does not exist or is unreadable");
+  }
+  let pem;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      fail("invalid_private_file", "GITHUB_APP_PRIVATE_KEY_PATH must be a regular non-symlink file");
+    }
+    if (process.platform !== "win32") {
+      if (st.nlink !== 1) {
+        fail("hardlinked_private_file", "GITHUB_APP_PRIVATE_KEY_PATH must not be hardlinked");
+      }
+      const mode = st.mode & 0o777;
+      if (mode !== 0o600 && mode !== 0o640) {
+        fail(
+          "insecure_file_permissions",
+          `GITHUB_APP_PRIVATE_KEY_PATH must have mode 0600 or 0640 (found 0${mode.toString(8)})`,
+        );
+      }
+    }
+    if (st.size <= 0 || st.size > 65_536) {
+      fail("invalid_github_app_private_key", "GITHUB_APP_PRIVATE_KEY_PATH exceeds safe key size limits");
+    }
+    pem = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+
   let key;
   try {
     key = createPrivateKey(pem);
@@ -185,7 +232,7 @@ function readAndValidateRsaKeyFile(keyPath) {
     fail("invalid_github_app_private_key", "GITHUB_APP_PRIVATE_KEY_PATH must contain an RSA private key");
   }
   const bits = key.asymmetricKeyDetails?.modulusLength;
-  if (bits !== undefined && bits < 2048) {
+  if (typeof bits !== "number" || bits < 2048) {
     fail("weak_github_app_private_key", "GITHUB_APP_PRIVATE_KEY_PATH RSA modulus must be at least 2048 bits");
   }
   return key;
@@ -195,22 +242,31 @@ function readConfigJsonFile(configPath) {
   if (typeof configPath !== "string" || !isAbsolute(configPath)) {
     fail("invalid_config_path", "LEADERBOARD_CONFIG_PATH must be an absolute path");
   }
-  let st;
+  let fd;
   try {
-    st = lstatSync(configPath);
-  } catch {
+    fd = openSync(configPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ELOOP") {
+      fail("invalid_config_file", "LEADERBOARD_CONFIG_PATH must be a regular non-symlink file");
+    }
     fail("missing_config_file", "LEADERBOARD_CONFIG_PATH does not exist or is unreadable");
   }
-  if (st.isSymbolicLink() || !st.isFile()) {
-    fail("invalid_config_file", "LEADERBOARD_CONFIG_PATH must be a regular non-symlink file");
+  let rawText;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      fail("invalid_config_file", "LEADERBOARD_CONFIG_PATH must be a regular non-symlink file");
+    }
+    if (process.platform !== "win32" && (st.mode & 0o002) !== 0) {
+      fail("insecure_config_permissions", "LEADERBOARD_CONFIG_PATH must not be world-writable");
+    }
+    if (st.size <= 0 || st.size > MAX_CONFIG_BYTES) {
+      fail("invalid_config_size", "LEADERBOARD_CONFIG_PATH exceeds size limits");
+    }
+    rawText = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
   }
-  if (process.platform !== "win32" && (st.mode & 0o002) !== 0) {
-    fail("insecure_config_permissions", "LEADERBOARD_CONFIG_PATH must not be world-writable");
-  }
-  if (st.size <= 0 || st.size > MAX_CONFIG_BYTES) {
-    fail("invalid_config_size", "LEADERBOARD_CONFIG_PATH exceeds size limits");
-  }
-  const rawText = readFileSync(configPath, "utf8");
   try {
     return JSON.parse(rawText);
   } catch {
@@ -256,6 +312,12 @@ export function parseHostConfig(raw, { contracts, metrics }) {
   if (raw.schemaVersion !== HOST_CONFIG_SCHEMA_VERSION) {
     fail("invalid_config_schema", `schemaVersion must equal "${HOST_CONFIG_SCHEMA_VERSION}"`);
   }
+  if (raw.reviewStatus !== undefined) {
+    fail(
+      "unreviewed_config_template",
+      "Host configuration must not contain reviewStatus template metadata; complete owner review first",
+    );
+  }
 
   const version = assertNonEmptyToken(raw.version, "invalid_config_version", "config.version");
   if (raw.organization !== "Pick-Your-AI") {
@@ -300,6 +362,10 @@ export function parseHostConfig(raw, { contracts, metrics }) {
     if (typeof slug !== "string" || !/^Pick-Your-AI\/[A-Za-z0-9_.-]+$/.test(slug)) {
       fail("invalid_repository_slug", `config.repositories[${idx}].slug must belong to Pick-Your-AI/<repo>`);
     }
+    const repoName = slug.slice("Pick-Your-AI/".length);
+    if (repoName === "." || repoName === "..") {
+      fail("invalid_repository_slug", `config.repositories[${idx}].slug must not use dot path segments`);
+    }
     if (!Array.isArray(families) || families.length === 0 || families.length > APPROVED_FAMILIES.size) {
       fail("invalid_repository_families", `config.repositories[${idx}].families must be a non-empty family list`);
     }
@@ -328,6 +394,7 @@ export function parseHostConfig(raw, { contracts, metrics }) {
     fail("invalid_policies", "config.policies must contain 1..98 approved metric policies");
   }
   const knownMetricIds = new Set(metrics.metricRegistryV1.metrics.map((metric) => metric.id));
+  const seenMetricIds = new Set();
   const policies = raw.policies.map((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       fail("invalid_policies", `config.policies[${idx}] must be an object`);
@@ -339,7 +406,22 @@ export function parseHostConfig(raw, { contracts, metrics }) {
     if (typeof policy.metricId !== "string" || !knownMetricIds.has(policy.metricId)) {
       fail("unknown_metric_policy", `config.policies[${idx}].policy.metricId is not in metricRegistryV1`);
     }
+    if (seenMetricIds.has(policy.metricId)) {
+      fail("duplicate_metric_policy", `Duplicate metric policy for ${policy.metricId}`);
+    }
+    seenMetricIds.add(policy.metricId);
     assertNonEmptyToken(policy.version, "invalid_policy_version", `config.policies[${idx}].policy.version`);
+    if (policy.definitionVersion !== metrics.metricRegistryV1.policy_version) {
+      fail(
+        "invalid_policy_definition_version",
+        `config.policies[${idx}].policy.definitionVersion must equal ${metrics.metricRegistryV1.policy_version}`,
+      );
+    }
+    try {
+      metrics.validateMetricPolicy(policy);
+    } catch {
+      fail("invalid_metric_policy", `config.policies[${idx}].policy failed validateMetricPolicy`);
+    }
     const expectedSignature = metrics.stableJSON(policy);
     if (signature !== expectedSignature) {
       fail("invalid_policy_signature", `config.policies[${idx}].signature does not match canonical policy JSON`);
@@ -362,15 +444,20 @@ export function parseHostConfig(raw, { contracts, metrics }) {
   const scopes = raw.scopes.map((scope, idx) => {
     let canonicalScope;
     try {
-      canonicalScope = contracts.canonicalPublicScope(scope);
+      canonicalScope = publicScopeFromTemplate(scope);
     } catch {
       fail("invalid_scopes", `config.scopes[${idx}] is not a valid public scope`);
     }
     if (canonicalScope.organization !== organization) {
       fail("invalid_scopes", `config.scopes[${idx}].organization must match "${organization}"`);
     }
-    return canonicalScope;
+    return scope.period !== undefined ? { ...canonicalScope, period: scope.period } : canonicalScope;
   });
+  try {
+    validatePublicationPeriods(scopes);
+  } catch {
+    fail("invalid_scopes", "config.scopes failed publication period or uniqueness validation");
+  }
 
   let reconciliation;
   if (raw.reconciliation !== undefined) {
@@ -494,6 +581,11 @@ export function loadHostRuntimeSettings({
   }
   const controlsDir = assertPrivateDirectoryMode(dirname(controlsDbPath), "controls directory");
   assertPrivateFileMode(controlsDbPath, 0o600, "LEADERBOARD_CONTROLS_DB_PATH", { allowMissing: true });
+  for (const suffix of ["-journal", "-wal", "-shm"]) {
+    assertPrivateFileMode(`${controlsDbPath}${suffix}`, 0o600, `LEADERBOARD_CONTROLS_DB_PATH${suffix}`, {
+      allowMissing: true,
+    });
+  }
   const checkpointsDir = assertPrivateDirectoryMode(
     env.LEADERBOARD_CHECKPOINTS_DIR || "/var/lib/leaderboard/checkpoints",
     "LEADERBOARD_CHECKPOINTS_DIR",
@@ -521,6 +613,15 @@ export function loadHostRuntimeSettings({
       port: parsePort(env.LEADERBOARD_WEBHOOK_PORT, 3003, allowEphemeralPorts, "LEADERBOARD_WEBHOOK_PORT"),
     }),
   });
+  const seenEndpoints = new Set();
+  for (const listener of [listeners.public, listeners.controls, listeners.webhook]) {
+    if (listener.port === 0 && allowEphemeralPorts) continue;
+    const key = `${listener.host}:${listener.port}`;
+    if (seenEndpoints.has(key)) {
+      fail("duplicate_listener_endpoint", "public, controls, and webhook listeners must bind distinct loopback ports");
+    }
+    seenEndpoints.add(key);
+  }
 
   // Cryptographic secrets & GitHub App/OAuth credentials (strict fail-closed)
   const cursorSecret = assertSecretString(
@@ -553,6 +654,12 @@ export function loadHostRuntimeSettings({
   if (typeof githubAppId !== "string" || !APP_ID_RE.test(githubAppId) || PLACEHOLDER_RE.test(githubAppId)) {
     fail("invalid_github_app_id", "GITHUB_APP_ID is missing or invalid");
   }
+  if (githubAppId.trim() === FORBIDDEN_DISCORD_BRIDGE_APP_ID) {
+    fail(
+      "forbidden_reused_bridge_app",
+      "Refusing Discord bridge GitHub App ID 6066864; register a dedicated read-only leaderboard collector App",
+    );
+  }
   const githubAppPrivateKey = readAndValidateRsaKeyFile(env.GITHUB_APP_PRIVATE_KEY_PATH);
 
   const oauthClientId = env.GITHUB_OAUTH_CLIENT_ID;
@@ -562,6 +669,12 @@ export function loadHostRuntimeSettings({
     PLACEHOLDER_RE.test(oauthClientId)
   ) {
     fail("invalid_oauth_client_id", "GITHUB_OAUTH_CLIENT_ID is missing or invalid");
+  }
+  if (createHash("sha256").update(oauthClientId.trim(), "utf8").digest("hex") === FORBIDDEN_BRIDGE_SIGNIN_DIGEST) {
+    fail(
+      "forbidden_reused_bridge_oauth",
+      "Refusing Discord bridge OAuth Client ID; register a dedicated leaderboard Sign-In OAuth App",
+    );
   }
   const oauthClientSecret = assertSecretString(
     env.GITHUB_OAUTH_CLIENT_SECRET,

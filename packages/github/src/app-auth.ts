@@ -108,7 +108,7 @@ function parseRsaPrivateKey(raw: string | Buffer | KeyObject): KeyObject {
     throw new GithubAppAuthError("invalid_github_app_private_key", "GitHub App key must be an RSA private key");
   }
   const bits = key.asymmetricKeyDetails?.modulusLength;
-  if (bits !== undefined && bits < MIN_RSA_MODULUS_BITS) {
+  if (typeof bits !== "number" || bits < MIN_RSA_MODULUS_BITS) {
     throw new GithubAppAuthError("weak_github_app_private_key", "GitHub App RSA key must be at least 2048 bits");
   }
   return key;
@@ -290,21 +290,61 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
     }
   }
 
+  const MAX_RECENT_DIGESTS = 64;
   const cache = new Map<number, CachedInstallationToken>();
-  const digestToInstallation = new Map<string, number>();
+  const recentDigests = new Map<string, { installationId: number; expiresAtMs: number }>();
   const inFlight = new Map<number, Promise<CachedInstallationToken>>();
   const revoked = new Set<number>();
+  let generation = 0;
 
-  function evictInstallation(installationId: number): void {
-    const existing = cache.get(installationId);
-    if (existing) {
-      digestToInstallation.delete(existing.tokenDigest);
-      cache.delete(installationId);
+  function pruneRecentDigests(): void {
+    const currentMs = now();
+    for (const [digest, meta] of recentDigests.entries()) {
+      if (meta.expiresAtMs <= currentMs) {
+        recentDigests.delete(digest);
+      }
+    }
+    while (recentDigests.size > MAX_RECENT_DIGESTS) {
+      const oldest = recentDigests.keys().next().value;
+      if (oldest === undefined) break;
+      recentDigests.delete(oldest);
     }
   }
 
-  async function exchangeInstallationToken(installationId: number, source: string): Promise<CachedInstallationToken> {
-    if (revoked.has(installationId)) {
+  function evictInstallation(installationId: number, expectedDigest?: string): void {
+    const existing = cache.get(installationId);
+    if (!existing) return;
+    if (expectedDigest !== undefined && existing.tokenDigest !== expectedDigest) return;
+    cache.delete(installationId);
+  }
+
+  async function readBoundedErrorMessage(response: Response): Promise<string | undefined> {
+    if (response.status !== 403) {
+      void response.body?.cancel().catch(() => undefined);
+      return undefined;
+    }
+    try {
+      const errBody = await readBoundedJson(response, 4_096);
+      if (
+        errBody &&
+        typeof errBody === "object" &&
+        !Array.isArray(errBody) &&
+        typeof (errBody as Record<string, unknown>).message === "string"
+      ) {
+        return ((errBody as Record<string, unknown>).message as string).slice(0, 256);
+      }
+    } catch {
+      // Ignore unreadable error bodies; classify by status + headers alone.
+    }
+    return undefined;
+  }
+
+  async function exchangeInstallationToken(
+    installationId: number,
+    source: string,
+    expectedGeneration: number,
+  ): Promise<CachedInstallationToken> {
+    if (revoked.has(installationId) || generation !== expectedGeneration) {
       throw new GithubClientError({ kind: "authentication_required", visibility: "unknown", status: 401 }, source);
     }
     const jwt = signGithubAppJwt({ appId, privateKey, now });
@@ -337,13 +377,14 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
     }
 
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
+      const message = await readBoundedErrorMessage(response);
       if (response.status === 401 || response.status === 403 || response.status === 404) {
         evictInstallation(installationId);
       }
       const outcome = classifyGithubFailure({
         status: response.status,
         headers: response.headers,
+        ...(message !== undefined ? { message } : {}),
         now: new Date(now()),
       });
       throw new GithubClientError(outcome, source);
@@ -381,7 +422,7 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
       throw new GithubClientError({ kind: "invalid_response" }, source);
     }
 
-    if (revoked.has(installationId)) {
+    if (revoked.has(installationId) || generation !== expectedGeneration) {
       throw new GithubClientError({ kind: "authentication_required", visibility: "unknown", status: 401 }, source);
     }
 
@@ -408,8 +449,23 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
     evictInstallation(installationId);
     const entry: CachedInstallationToken = { token: tokenValue, tokenDigest, expiresAtMs, mintedAtMs, grant };
     cache.set(installationId, entry);
-    digestToInstallation.set(tokenDigest, installationId);
+    pruneRecentDigests();
+    recentDigests.set(tokenDigest, { installationId, expiresAtMs });
     return entry;
+  }
+
+  function joinOrStartExchange(installationId: number, source: string): Promise<CachedInstallationToken> {
+    let pending = inFlight.get(installationId);
+    if (!pending) {
+      const expectedGeneration = generation;
+      pending = exchangeInstallationToken(installationId, source, expectedGeneration).finally(() => {
+        if (inFlight.get(installationId) === pending) {
+          inFlight.delete(installationId);
+        }
+      });
+      inFlight.set(installationId, pending);
+    }
+    return pending;
   }
 
   async function resolveToken(source: string, forceRefresh = false): Promise<string | undefined> {
@@ -436,16 +492,30 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
       evictInstallation(installationId);
     }
 
-    let pending = inFlight.get(installationId);
-    if (!pending) {
-      pending = exchangeInstallationToken(installationId, source).finally(() => {
-        if (inFlight.get(installationId) === pending) {
-          inFlight.delete(installationId);
-        }
-      });
-      inFlight.set(installationId, pending);
+    const entry = await joinOrStartExchange(installationId, source);
+    return entry.token;
+  }
+
+  async function refreshIfDigestMatches(
+    installationId: number,
+    usedDigest: string,
+    source: string,
+  ): Promise<string | undefined> {
+    if (allowedInstallations && !allowedInstallations.has(installationId)) {
+      throw new GithubClientError({ kind: "permission_denied", visibility: "unknown", status: 403 }, source);
     }
-    const entry = await pending;
+    if (revoked.has(installationId)) {
+      throw new GithubClientError({ kind: "authentication_required", visibility: "unknown", status: 401 }, source);
+    }
+    const cached = cache.get(installationId);
+    if (cached && cached.tokenDigest !== usedDigest && cached.expiresAtMs - refreshMarginMs > now()) {
+      // Another concurrent caller already refreshed this installation; reuse the fresh token.
+      return cached.token;
+    }
+    if (cached && cached.tokenDigest === usedDigest) {
+      evictInstallation(installationId, usedDigest);
+    }
+    const entry = await joinOrStartExchange(installationId, source);
     return entry.token;
   }
 
@@ -459,8 +529,10 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
   }
 
   function invalidateAll(): void {
+    generation += 1;
     cache.clear();
-    digestToInstallation.clear();
+    recentDigests.clear();
+    inFlight.clear();
   }
 
   function revokeInstallation(installationId: number): void {
@@ -469,12 +541,23 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
     }
     revoked.add(installationId);
     evictInstallation(installationId);
+    for (const [digest, meta] of recentDigests.entries()) {
+      if (meta.installationId === installationId) {
+        recentDigests.delete(digest);
+      }
+    }
   }
 
   function createAuthAwareFetch(baseFetch: typeof globalThis.fetch = fetchImpl): typeof globalThis.fetch {
     return async (input, init) => {
+      const hasUnreplayableStream = init?.body instanceof ReadableStream;
+      let retryInput: Parameters<typeof globalThis.fetch>[0] = input;
+      if (!hasUnreplayableStream && input instanceof Request && input.body !== null) {
+        retryInput = input.clone();
+      }
+
       const response = await baseFetch(input, init);
-      if (response.status !== 401) return response;
+      if (response.status !== 401 || hasUnreplayableStream) return response;
 
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       let targetUrl: URL;
@@ -491,18 +574,18 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
       if (!bearerMatch) return response;
 
       const usedDigest = digestToken(bearerMatch[1]!);
-      const installationId = digestToInstallation.get(usedDigest);
-      if (installationId === undefined) return response;
+      const recent = recentDigests.get(usedDigest);
+      if (!recent || recent.expiresAtMs <= now()) return response;
+      const installationId = recent.installationId;
 
-      evictInstallation(installationId);
       if (revoked.has(installationId)) return response;
 
-      // Cancel the first 401 body before retrying once with a freshly minted installation token.
+      // Cancel the first 401 body before retrying once with a fresh or already-rotated installation token.
       void response.body?.cancel().catch(() => undefined);
 
       let refreshedToken: string | undefined;
       try {
-        refreshedToken = await resolveToken(`installation:${installationId}`, true);
+        refreshedToken = await refreshIfDigestMatches(installationId, usedDigest, `installation:${installationId}`);
       } catch {
         return new Response(JSON.stringify({ message: "authentication_required" }), {
           status: 401,
@@ -518,10 +601,10 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
 
       const retryHeaders = new Headers(requestHeaders);
       retryHeaders.set("Authorization", `Bearer ${refreshedToken}`);
-      const retryResponse = await baseFetch(input, { ...init, headers: retryHeaders });
+      const retryResponse = await baseFetch(retryInput, { ...init, headers: retryHeaders });
       if (retryResponse.status === 401) {
-        // Freshly minted token was also rejected; evict and let GithubReadClient fail closed.
-        evictInstallation(installationId);
+        // Only evict if the cache still holds the exact token that was rejected.
+        evictInstallation(installationId, digestToken(refreshedToken));
       }
       return retryResponse;
     };
@@ -530,7 +613,9 @@ export function createGithubAppTokenProvider(options: GithubAppTokenProviderOpti
   function getLastGrantMetadata(source: string): GithubAppGrantMetadata | undefined {
     try {
       const installationId = parseInstallationSource(source);
-      return cache.get(installationId)?.grant;
+      const entry = cache.get(installationId);
+      if (!entry || entry.expiresAtMs <= now()) return undefined;
+      return entry.grant;
     } catch {
       return undefined;
     }

@@ -8,24 +8,32 @@
  * permissions from GitHub's authoritative token grant response, and emits a sanitized capability receipt.
  */
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runGithubSourceCanary } from "../apps/pipeline/src/github-source-canary.mjs";
-import { FileCheckpointStore, GithubReadClient, createGithubAppTokenProvider } from "../packages/github/dist/index.js";
+import {
+  FileCheckpointStore,
+  GithubAppAuthError,
+  GithubClientError,
+  GithubReadClient,
+  createGithubAppTokenProvider,
+} from "../packages/github/dist/index.js";
 import { assertDisjointPaths, assertPrivateDirectoryMode, assertPrivateFileMode } from "../infra/host/host-config.mjs";
 import {
   FORBIDDEN_DISCORD_BRIDGE_APP_ID,
   assertNoDiscordBridgeReuse,
   assertNoSecretLeak,
+  writeOutputNoFollow,
 } from "./build-source-inventory.mjs";
 
 export const CANARY_RECEIPT_SCHEMA_VERSION = "github-source-canary-receipt/v1";
 
 const GITHUB_API_ORIGIN = "https://api.github.com";
 const DEFAULT_API_VERSION = "2022-11-28";
+const DEFAULT_ORGANIZATION = "Pick-Your-AI";
 
 const REQUIRED_READ_PERMISSIONS = Object.freeze(["metadata", "contents", "issues", "pull_requests"]);
 const FORBIDDEN_PERMISSIONS = new Set([
@@ -44,7 +52,25 @@ const FORBIDDEN_PERMISSIONS = new Set([
   "environments",
 ]);
 
-const GRAPHQL_READ_PROBE = `
+const GRAPHQL_REPO_ONLY_PROBE = `
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    databaseId
+    isPrivate
+    defaultBranchRef {
+      name
+    }
+    issues(first: 1) {
+      totalCount
+    }
+    pullRequests(first: 1) {
+      totalCount
+    }
+  }
+}
+`;
+
+const GRAPHQL_REPO_AND_PROJECTS_PROBE = `
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     databaseId
@@ -115,9 +141,16 @@ export function verifyReadOnlyPermissions(grant) {
     );
   }
 
+  if (grant.repositorySelection !== "selected") {
+    fail(
+      "all_repositories_selection_forbidden",
+      `Collection App installation must use "Only select repositories" (found "${String(grant.repositorySelection)}")`,
+    );
+  }
+
   return Object.freeze({
     zeroMutationPermissions: true,
-    selectedRepositoriesOnly: grant.repositorySelection === "selected",
+    selectedRepositoriesOnly: true,
     repositorySelection: grant.repositorySelection,
     hasOrganizationProjectsRead: grant.permissions.organization_projects === "read",
     grantedPermissions: Object.freeze(Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b)))),
@@ -145,6 +178,7 @@ export async function executeSourceCanary({
   installationId,
   repositoryId,
   repositorySlug,
+  organization = DEFAULT_ORGANIZATION,
   issueNumber,
   issueId,
   prNumber,
@@ -179,10 +213,19 @@ export async function executeSourceCanary({
       "Canary installation, repository, issue, and PR identifiers must be positive integers",
     );
   }
+  if (typeof organization !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(organization)) {
+    fail("invalid_canary_targets", "Invalid GitHub organization login");
+  }
   if (typeof repositorySlug !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repositorySlug)) {
     fail("invalid_canary_targets", "Canary repository slug must be owner/name");
   }
   const [owner, name] = repositorySlug.split("/");
+  if (name === "." || name === "..") {
+    fail("invalid_canary_targets", "Canary repository name must not use dot path segments");
+  }
+  if (owner !== organization) {
+    fail("organization_mismatch", `Canary repository slug must belong to ${organization}`);
+  }
 
   let tempRoot = null;
   let activeCheckpointDir = checkpointDir;
@@ -202,6 +245,7 @@ export async function executeSourceCanary({
   }
 
   const sourcePool = `installation:${installationId}`;
+  const mintedTokens = new Set();
   const tokenProvider = createGithubAppTokenProvider({
     appId: String(appId),
     privateKey,
@@ -210,8 +254,14 @@ export async function executeSourceCanary({
     fetch: fetchImpl,
     now,
   });
-  const authAwareFetch = tokenProvider.createAuthAwareFetch(fetchImpl);
-  let lastMintedToken = null;
+  const trackingFetch = async (input, init) => {
+    const hdrs = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    const auth = hdrs.get("authorization");
+    const match = auth ? /^Bearer\s+(\S+)$/i.exec(auth.trim()) : null;
+    if (match?.[1]) mintedTokens.add(match[1]);
+    return fetchImpl(input, init);
+  };
+  const authAwareFetch = tokenProvider.createAuthAwareFetch(trackingFetch);
   let authorized = true;
 
   const host = {
@@ -244,7 +294,7 @@ export async function executeSourceCanary({
         checkpoints,
         token: async (source) => {
           const t = await tokenProvider.token(source);
-          if (t) lastMintedToken = t;
+          if (t) mintedTokens.add(t);
           return t;
         },
         fetch: authAwareFetch,
@@ -258,7 +308,7 @@ export async function executeSourceCanary({
   try {
     // 1. Mint installation token and verify zero write/admin or forbidden permissions BEFORE reading source data
     const initialToken = await tokenProvider.token(sourcePool);
-    if (initialToken) lastMintedToken = initialToken;
+    if (initialToken) mintedTokens.add(initialToken);
     const grant = tokenProvider.getLastGrantMetadata(sourcePool);
     const permissionAudit = verifyReadOnlyPermissions(grant);
 
@@ -272,13 +322,20 @@ export async function executeSourceCanary({
       checkpoints: new FileCheckpointStore(activeCheckpointDir, {
         tombstoneDirectory: activeAuthorityDir,
       }),
-      token: tokenProvider.token,
+      token: async (source) => {
+        const t = await tokenProvider.token(source);
+        if (t) mintedTokens.add(t);
+        return t;
+      },
       fetch: authAwareFetch,
       maxRetries: 0,
       now,
     }).forRepository(repositoryId);
 
-    const gqlData = await graphqlClient.graphql(sourcePool, GRAPHQL_READ_PROBE, { owner, name }, () => {
+    const graphqlProbe = permissionAudit.hasOrganizationProjectsRead
+      ? GRAPHQL_REPO_AND_PROJECTS_PROBE
+      : GRAPHQL_REPO_ONLY_PROBE;
+    const gqlData = await graphqlClient.graphql(sourcePool, graphqlProbe, { owner, name }, () => {
       if (!authorized) throw new Error("unauthorized");
     });
 
@@ -286,7 +343,9 @@ export async function executeSourceCanary({
     if (!repoNode || repoNode.databaseId !== repositoryId || repoNode.isPrivate !== false) {
       fail("graphql_public_repository_unverified", "GraphQL probe did not verify public repository identity");
     }
-    const projectsTotalCount = gqlData?.organization?.projectsV2?.totalCount ?? null;
+    const projectsTotalCount = permissionAudit.hasOrganizationProjectsRead
+      ? (gqlData?.organization?.projectsV2?.totalCount ?? null)
+      : null;
 
     const issueEventsResult = canaryReport.passes[0]?.results.find((r) => r.kind === "issue_events") ?? null;
     const pullReviewsResult = canaryReport.passes[0]?.results.find((r) => r.kind === "pull_reviews") ?? null;
@@ -306,7 +365,13 @@ export async function executeSourceCanary({
       capabilities: {
         restRepositoryRead: true,
         restIssueEventsRead: issueEventsResult !== null,
+        restIssueEventsObserved: Boolean(
+          canaryReport.state === "observed" && issueEventsResult && Number(issueEventsResult.records) > 0,
+        ),
         restPullReviewsRead: pullReviewsResult !== null,
+        restPullReviewsObserved: Boolean(
+          canaryReport.state === "observed" && pullReviewsResult && Number(pullReviewsResult.records) > 0,
+        ),
         graphqlRepositoryRead: true,
         graphqlOrganizationProjectsRead:
           permissionAudit.hasOrganizationProjectsRead && Number.isSafeInteger(projectsTotalCount),
@@ -327,7 +392,7 @@ export async function executeSourceCanary({
       sourceEnabled: false,
     };
 
-    const sensitiveValues = [lastMintedToken, typeof privateKey === "string" ? privateKey : null].filter(Boolean);
+    const sensitiveValues = [...mintedTokens, typeof privateKey === "string" ? privateKey : null].filter(Boolean);
     return sanitizeCanaryReceipt(receipt, sensitiveValues);
   } finally {
     authorized = false;
@@ -351,6 +416,7 @@ export function parseCanaryCliArgs(argv) {
         "--installation-id",
         "--repo-id",
         "--repo-slug",
+        "--organization",
         "--issue-number",
         "--issue-id",
         "--pr-number",
@@ -385,6 +451,7 @@ export function parseCanaryCliArgs(argv) {
     installationId: positiveInt("--installation-id"),
     repositoryId: positiveInt("--repo-id"),
     repositorySlug: values["--repo-slug"],
+    organization: values["--organization"] ?? DEFAULT_ORGANIZATION,
     issueNumber: positiveInt("--issue-number"),
     issueId: positiveInt("--issue-id"),
     prNumber: positiveInt("--pr-number"),
@@ -397,6 +464,25 @@ export function parseCanaryCliArgs(argv) {
   };
 }
 
+function readPrivateKeyNoFollow(keyPath) {
+  assertPrivateFileMode(keyPath, [0o600, 0o640], "GITHUB_APP_PRIVATE_KEY_PATH");
+  let fd;
+  try {
+    fd = openSync(keyPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch {
+    fail("missing_app_credentials", "GITHUB_APP_PRIVATE_KEY_PATH is unreadable");
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > 65_536) {
+      fail("missing_app_credentials", "GITHUB_APP_PRIVATE_KEY_PATH is invalid");
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 async function main(argv = process.argv.slice(2)) {
   assertNoDiscordBridgeReuse(process.env);
   const args = parseCanaryCliArgs(argv);
@@ -405,8 +491,7 @@ async function main(argv = process.argv.slice(2)) {
   if (!appId || !keyPath) {
     fail("missing_app_credentials", "GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are required");
   }
-  assertPrivateFileMode(keyPath, 0o600, "GITHUB_APP_PRIVATE_KEY_PATH");
-  const privateKey = readFileSync(keyPath, "utf8");
+  const privateKey = readPrivateKeyNoFollow(keyPath);
 
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -423,7 +508,7 @@ async function main(argv = process.argv.slice(2)) {
     const serialized = `${JSON.stringify(receipt, null, 2)}\n`;
     assertNoSecretLeak(serialized, [privateKey]);
     if (args.outputPath) {
-      await writeFile(args.outputPath, serialized, { encoding: "utf8", mode: 0o640 });
+      await writeOutputNoFollow(args.outputPath, serialized, 0o640);
       console.info(`Wrote sanitized capability receipt to ${args.outputPath}`);
     } else {
       process.stdout.write(serialized);
@@ -451,9 +536,13 @@ if (isEntrypoint) {
     const safeCode =
       error instanceof SourceCanaryWrapperError
         ? error.code
-        : error instanceof Error && error.message.startsWith("source_canary_")
-          ? error.message
-          : "source_canary_wrapper_failed";
+        : error instanceof GithubAppAuthError
+          ? error.code
+          : error instanceof GithubClientError
+            ? `github_${error.outcome.kind}`
+            : error instanceof Error && error.message.startsWith("source_canary_")
+              ? error.message
+              : "source_canary_wrapper_failed";
     console.error(`run-source-canary: ${safeCode}`);
     process.exitCode = 1;
   });

@@ -86,14 +86,15 @@ Aligned with [INGESTION.md](INGESTION.md#subscription-candidates) and
 | Category | Events | Current runtime handling |
 | --- | --- | --- |
 | Core intake (implemented in `packages/ingestion/src/webhook.ts`) | `issues`, `pull_request` | Admitted when signed, public, allowlisted (`opened`, `closed`, `reopened`, `edited`); private/unknown visibility rejected |
-| Installation & visibility lifecycle | `installation`, `installation_repositories`, `repository` | Subscribed for lifecycle/visibility monitoring; rejected fail-closed by intake until dedicated lifecycle handler is enabled |
+| Installation & visibility lifecycle (implemented in `packages/ingestion/src/webhook.ts` + `apps/pipeline/src/runtime.mjs`) | `installation`, `installation_repositories`, `repository` | Handled live (`HTTP 202`): revokes/suppresses repository access fail-closed on installation removal, repository uninstallation, deletion, or privatization |
 | Approved enrichment / reconciliation candidates | `push`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `label`, `milestone`, `sub_issues`, `issue_dependencies`, `issue_relates_to`, `projects_v2`, `projects_v2_item`, `projects_v2_status_update`, `release` | Enable only alongside reviewed normalization & canary capability receipts (keep `discussion`, `check_run`, `check_suite`, `workflow_run`, `deployment` unchecked unless separately approved) |
 
 > [!NOTE]
-> `packages/ingestion/src/webhook.ts` enforces default-deny event filtering: any
-> subscribed event outside the currently implemented handlers is rejected with
-> HTTP `422` without retaining payload bodies. Never broaden intake handlers
-> without corresponding minimization and capability tests.
+> `packages/ingestion/src/webhook.ts` enforces default-deny event filtering: core
+> `issues`/`pull_request` events and lifecycle `installation`/`installation_repositories`/`repository`
+> events are admitted (`HTTP 202`), while any subscribed event outside implemented
+> handlers is rejected with HTTP `422` without retaining payload bodies. Never broaden
+> intake handlers without corresponding minimization and capability tests.
 
 ### 1.4 Repository installation scope ("Only select repositories")
 
@@ -163,8 +164,9 @@ strict security invariants that require an OAuth App registered exactly as above
    900s) contains **no** GitHub OAuth token.
 4. **Exact callback & origin match:** `createControlsServer` requires
    `origin` (`https://leaderboard.pickyour.ai`) to match the browser `Origin`
-   header on all state-changing `POST` requests and redirects back to
-   `${origin}/account` after login.
+   header on all state-changing `POST` requests and redirects back with
+   `HTTP 303 See Other` to `${origin}/account` after `/controls/auth/callback`
+   completes.
 
 ---
 
@@ -172,8 +174,8 @@ strict security invariants that require an OAuth App registered exactly as above
 
 | Secret / file | Storage location on backend VM | Mode & owner | Rotation / custody rule |
 | --- | --- | --- | --- |
-| `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_SECRET_PREVIOUS`, `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `LEADERBOARD_CURSOR_SECRET`, `DATABASE_URL` | `/etc/leaderboard/secrets.env` (referenced by `EnvironmentFile=` in [infra/host/leaderboard.service](../infra/host/leaderboard.service)) | `0600 root:root` | Populated solely from approved secret manager; never committed, never prefixed `VITE_`, never printed to logs |
-| Collection App RS256 private key PEM | `/etc/leaderboard/github-app.pem` (`GITHUB_APP_PRIVATE_KEY_PATH`) | `0600 leaderboard:leaderboard` | Verified RSA `>= 2048`-bit, non-symlink, `nlink == 1` at startup by [infra/host/host-config.mjs](../infra/host/host-config.mjs); generate a second key in GitHub, swap file, restart, then delete old key in GitHub |
+| `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_SECRET_PREVIOUS`, `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `LEADERBOARD_CURSOR_SECRET`, `DATABASE_URL` | `/etc/leaderboard/secrets.env` (referenced by [infra/host/leaderboard.service](../infra/host/leaderboard.service); or `/etc/leaderboard/runtime.env` in `infra/hosting/systemd/leaderboard-runtime.service`) | `0600 root:root` (`secrets.env`) or `0640 root:leaderboard` (`runtime.env`) | Populated solely from approved secret manager; never committed, never prefixed `VITE_`, never printed to logs |
+| Collection App RS256 private key PEM | `/etc/leaderboard/github-app.pem` (`GITHUB_APP_PRIVATE_KEY_PATH`) | `0640 root:leaderboard` (enforced by `bootstrap-vm.sh`) or `0600 leaderboard:leaderboard` | Verified RSA `>= 2048`-bit, non-symlink, `nlink == 1`, zero world access at startup by [infra/host/host-config.mjs](../infra/host/host-config.mjs); generate a second key in GitHub, swap file, restart, then delete old key in GitHub |
 | Reviewed host source & policy config | `/etc/leaderboard/host-config.json` (`LEADERBOARD_CONFIG_PATH`) | `0640 root:leaderboard` | Non-secret approved inventory & receipts; must not be world-writable |
 | Off-VM backup encryption key | `/etc/leaderboard/backup/backup-key.bin` | `0600 root:root` | Hidden from Node runtime via systemd `InaccessiblePaths=` |
 

@@ -313,6 +313,8 @@ verify_disjoint()
 harden_controls_sqlite_files()
 
 harden_optional_file(etc_root, "runtime.env", 0o640, "root", service_group)
+harden_optional_file(etc_root, "secrets.env", 0o600, "root", "root")
+harden_optional_file(etc_root, "host-config.json", 0o640, "root", service_group)
 harden_optional_file(etc_root, "ca-certificate.crt", 0o644, "root", service_group)
 harden_optional_file(etc_root, "github-app.pem", 0o640, "root", service_group)
 harden_optional_file(etc_root, "nginx-origin-secret.conf", 0o600, "root", "root")

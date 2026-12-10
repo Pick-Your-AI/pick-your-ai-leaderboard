@@ -14,25 +14,23 @@
  *     migratePipelineDerivedRetirement(db) when enabled.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import {
-  migrateDiscussionFeedback,
-  migratePipeline,
-  migratePipelineDerivedRetirement,
-} from "../../apps/pipeline/src/index.mjs";
+import { migrateDiscussionFeedback, migratePipeline } from "../../apps/pipeline/src/index.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 const DEFAULT_INGESTION_SQL_DIR = join(REPO_ROOT, "packages/ingestion/sql");
 const DERIVED_RETIREMENT_SQL_PATH = join(REPO_ROOT, "apps/pipeline/sql/001_derived_retirement.up.sql");
 const ADVISORY_LOCK_KEY = "pickyour-leaderboard-production-migrations/v1";
+const SESSION_ADVISORY_LOCK_KEY = "pickyour-leaderboard-production-migrations-session/v1";
 const LEDGER_TABLE = "leaderboard_ingestion.production_schema_migrations";
 const DERIVED_RETIREMENT_LEDGER_NAME = "pipeline:001_derived_retirement.up.sql";
-const PLACEHOLDER_RE = /REPLACE_FROM_SECRET_MANAGER|REPLACE_WITH_|CHANGE_ME/i;
+const ALLOWED_DB_QUERY_PARAMS = new Set(["sslmode", "sslrootcert"]);
+const PLACEHOLDER_RE = /REPLACE_FROM_SECRET_MANAGER|REPLACE_WITH_|CHANGE_ME|PENDING_|UNAPPROVED|TODO_/i;
 
 export const INGESTION_MIGRATION_ORDER = Object.freeze([
   "001_ingestion.up.sql",
@@ -55,24 +53,38 @@ function readRegularCaCertificate(caPath) {
       "Production PostgreSQL TLS requires an absolute CA certificate path (sslrootcert or PGSSLROOTCERT)",
     );
   }
-  let st;
+  let fd;
   try {
-    st = lstatSync(caPath);
-  } catch {
+    fd = openSync(caPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ELOOP") {
+      throw new Error("PostgreSQL CA certificate must be a regular non-symlink file");
+    }
     throw new Error("PostgreSQL CA certificate file is missing or unreadable");
   }
-  if (!st.isFile() || st.isSymbolicLink()) {
-    throw new Error("PostgreSQL CA certificate must be a regular non-symlink file");
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error("PostgreSQL CA certificate must be a regular non-symlink file");
+    }
+    if (st.size <= 0 || st.size > 1_048_576) {
+      throw new Error("PostgreSQL CA certificate file exceeds safe size limits");
+    }
+    const ca = readFileSync(fd, "utf8");
+    if (!ca.includes("BEGIN CERTIFICATE")) {
+      throw new Error("PostgreSQL CA certificate file does not contain a PEM certificate");
+    }
+    return ca;
+  } finally {
+    closeSync(fd);
   }
-  const ca = readFileSync(caPath, "utf8");
-  if (!ca.includes("BEGIN CERTIFICATE")) {
-    throw new Error("PostgreSQL CA certificate file does not contain a PEM certificate");
-  }
-  return ca;
 }
 
 /**
  * Validates DATABASE_URL strictly for production/staging Managed PostgreSQL 17.
+ * Enforces an explicit query-parameter allowlist (`sslmode=verify-full` + optional `sslrootcert`)
+ * and strips all query parameters from the returned connectionString so node-postgres cannot
+ * override the explicit `ssl: { rejectUnauthorized: true, ca }` object.
  * Never logs or returns raw credentials in error messages.
  */
 export function validateProductionDatabaseUrl(rawUrl, env = process.env) {
@@ -103,16 +115,34 @@ export function validateProductionDatabaseUrl(rawUrl, env = process.env) {
   ) {
     throw new Error("DATABASE_URL must not contain NUL characters");
   }
+
+  const keyCounts = new Map();
+  for (const [key] of url.searchParams.entries()) {
+    if (!ALLOWED_DB_QUERY_PARAMS.has(key)) {
+      throw new Error(
+        "DATABASE_URL contains an unsupported query parameter (only sslmode and sslrootcert are allowed)",
+      );
+    }
+    keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
+  }
+  if (keyCounts.get("sslmode") !== 1) {
+    throw new Error("Production DATABASE_URL must enforce sslmode=verify-full");
+  }
+  if ((keyCounts.get("sslrootcert") ?? 0) > 1) {
+    throw new Error("DATABASE_URL must not repeat sslrootcert");
+  }
+
   const sslMode = url.searchParams.get("sslmode");
   if (sslMode !== "verify-full") {
     throw new Error("Production DATABASE_URL must enforce sslmode=verify-full");
   }
   const caPath = url.searchParams.get("sslrootcert") || env.PGSSLROOTCERT || "";
   const ca = readRegularCaCertificate(caPath);
-  // Strip sslrootcert/sslmode before passing explicit TLS object so node-postgres cannot downgrade SSL.
+
+  // Strip ALL query parameters before passing explicit TLS object so node-postgres cannot downgrade SSL.
   const sanitized = new URL(url.href);
-  sanitized.searchParams.delete("sslmode");
-  sanitized.searchParams.delete("sslrootcert");
+  sanitized.search = "";
+  sanitized.hash = "";
   return {
     connectionString: sanitized.href,
     caPath,
@@ -173,6 +203,50 @@ async function readLedgerMap(db) {
   return new Map(rows.map((row) => [row.name, row.checksum]));
 }
 
+async function inspectPipelineMigrationState(db, { enableDiscussionFeedback }) {
+  const rels = (
+    await db.query(`SELECT
+      to_regclass('leaderboard_pipeline.storage_migrations') AS storage_migrations,
+      to_regclass('leaderboard_pipeline.issue_transfer_migrations') AS issue_transfer_migrations,
+      to_regclass('leaderboard_pipeline.scan_continuations') AS scan_continuations,
+      to_regclass('leaderboard_pipeline.discussion_feedback_migrations') AS discussion_feedback_migrations,
+      to_regclass('leaderboard_pipeline.discussion_feedback_heads') AS discussion_feedback_heads,
+      to_regclass('leaderboard_pipeline.discussion_feedback_scans') AS discussion_feedback_scans`)
+  ).rows[0];
+
+  const decisionCol = (
+    await db.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'leaderboard_ingestion'
+         AND table_name = 'collection_runs'
+         AND column_name = 'decision_producer'`,
+    )
+  ).rows;
+
+  let hasStorageRow = false;
+  if (rels?.storage_migrations) {
+    hasStorageRow = (await db.query("SELECT 1 FROM leaderboard_pipeline.storage_migrations LIMIT 1")).rows.length > 0;
+  }
+  let hasTransferRow = false;
+  if (rels?.issue_transfer_migrations) {
+    hasTransferRow =
+      (await db.query("SELECT 1 FROM leaderboard_pipeline.issue_transfer_migrations LIMIT 1")).rows.length > 0;
+  }
+  const pipelineMigrated = Boolean(
+    hasStorageRow && hasTransferRow && rels?.scan_continuations && decisionCol.length > 0,
+  );
+
+  let discussionFeedbackMigrated = false;
+  if (enableDiscussionFeedback && rels?.discussion_feedback_migrations) {
+    const hasFbRow =
+      (await db.query("SELECT 1 FROM leaderboard_pipeline.discussion_feedback_migrations LIMIT 1")).rows.length > 0;
+    discussionFeedbackMigrated = Boolean(
+      hasFbRow && rels?.discussion_feedback_heads && rels?.discussion_feedback_scans,
+    );
+  }
+  return { pipelineMigrated, discussionFeedbackMigrated };
+}
+
 /**
  * Runs or inspects production PostgreSQL migrations under advisory locks.
  * Accepts any SqlDatabase adapter (`{ query, transaction }`) so both pg.Client and PGlite tests
@@ -205,37 +279,57 @@ export async function runProductionMigrations({
     planned.push({ name, sql, checksum: sha256(sql) });
   }
 
+  let derivedRetirementSql = null;
   let derivedRetirementChecksum = null;
   if (enableDerivedRetirement) {
-    const sql = await readFile(derivedRetirementSqlPath, "utf8");
-    derivedRetirementChecksum = sha256(sql);
+    derivedRetirementSql = await readFile(derivedRetirementSqlPath, "utf8");
+    derivedRetirementChecksum = sha256(derivedRetirementSql);
   }
 
   if (!apply) {
     const appliedMap = await readLedgerMap(db);
     const pending = [];
+    const skipped = [];
     for (const item of planned) {
       const existing = appliedMap.get(item.name);
       if (existing && existing !== item.checksum) {
         throw new Error(`Applied migration checksum mismatch: ${item.name}`);
       }
-      if (!existing) pending.push(item.name);
+      if (existing) skipped.push(item.name);
+      else pending.push(item.name);
     }
+
+    const pipelineState = await inspectPipelineMigrationState(db, { enableDiscussionFeedback });
+    if (pipelineState.pipelineMigrated) skipped.push("pipeline:migratePipeline");
+    else pending.push("pipeline:migratePipeline");
+
+    if (enableDiscussionFeedback) {
+      if (pipelineState.discussionFeedbackMigrated) skipped.push("pipeline:migrateDiscussionFeedback");
+      else pending.push("pipeline:migrateDiscussionFeedback");
+    }
+
+    let derivedRetirementMigrated = false;
     if (enableDerivedRetirement) {
       const existingDerived = appliedMap.get(DERIVED_RETIREMENT_LEDGER_NAME);
       if (existingDerived && existingDerived !== derivedRetirementChecksum) {
         throw new Error(`Applied migration checksum mismatch: ${DERIVED_RETIREMENT_LEDGER_NAME}`);
       }
-      if (!existingDerived) pending.push(DERIVED_RETIREMENT_LEDGER_NAME);
+      if (existingDerived) {
+        skipped.push(DERIVED_RETIREMENT_LEDGER_NAME);
+        derivedRetirementMigrated = true;
+      } else {
+        pending.push(DERIVED_RETIREMENT_LEDGER_NAME);
+      }
     }
-    log(`Dry-run only (pass --apply to execute): ${pending.length} pending SQL migration(s).`);
+
+    log(`Dry-run only (pass --apply to execute): ${pending.length} pending migration step(s).`);
     return {
       applied: [],
-      skipped: planned.map((p) => p.name).filter((name) => appliedMap.has(name)),
+      skipped,
       pending,
-      pipelineMigrated: false,
-      discussionFeedbackMigrated: false,
-      derivedRetirementMigrated: false,
+      pipelineMigrated: pipelineState.pipelineMigrated,
+      discussionFeedbackMigrated: pipelineState.discussionFeedbackMigrated,
+      derivedRetirementMigrated,
     };
   }
 
@@ -279,7 +373,8 @@ export async function runProductionMigrations({
 
   let derivedRetirementMigrated = false;
   if (enableDerivedRetirement) {
-    const existing = await db.transaction(async (tx) => {
+    // Execute derived retirement DDL + ledger insert atomically inside ONE transaction under advisory lock.
+    const outcome = await db.transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [ADVISORY_LOCK_KEY]);
       await ensureLedger(tx);
       const row = (
@@ -291,17 +386,18 @@ export async function runProductionMigrations({
         }
         return "skipped";
       }
-      return "pending";
+      for (const statement of derivedRetirementSql.split("\n-- statement\n")) {
+        if (statement.trim()) {
+          await tx.query(statement);
+        }
+      }
+      await tx.query(`INSERT INTO ${LEDGER_TABLE} (name, checksum) VALUES ($1, $2)`, [
+        DERIVED_RETIREMENT_LEDGER_NAME,
+        derivedRetirementChecksum,
+      ]);
+      return "applied";
     });
-    if (existing === "pending") {
-      await migratePipelineDerivedRetirement(db);
-      await db.transaction(async (tx) => {
-        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [ADVISORY_LOCK_KEY]);
-        await tx.query(`INSERT INTO ${LEDGER_TABLE} (name, checksum) VALUES ($1, $2)`, [
-          DERIVED_RETIREMENT_LEDGER_NAME,
-          derivedRetirementChecksum,
-        ]);
-      });
+    if (outcome === "applied") {
       applied.push(DERIVED_RETIREMENT_LEDGER_NAME);
       derivedRetirementMigrated = true;
       log("Applied migratePipelineDerivedRetirement(db)");
@@ -351,8 +447,16 @@ async function main(argv = process.argv.slice(2)) {
     statement_timeout: 60_000,
     lock_timeout: 15_000,
   });
+  client.on("error", () => {
+    // Prevent unhandled EventEmitter errors from crashing with raw connection details.
+  });
   await client.connect();
+  let sessionLockHeld = false;
   try {
+    if (cli.apply) {
+      await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [SESSION_ADVISORY_LOCK_KEY]);
+      sessionLockHeld = true;
+    }
     await runProductionMigrations({
       db: createPgClientAdapter(client),
       apply: cli.apply,
@@ -361,6 +465,11 @@ async function main(argv = process.argv.slice(2)) {
       enableDerivedRetirement: cli.enableDerivedRetirement,
     });
   } finally {
+    if (sessionLockHeld) {
+      await client
+        .query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [SESSION_ADVISORY_LOCK_KEY])
+        .catch(() => undefined);
+    }
     await client.end();
   }
 }

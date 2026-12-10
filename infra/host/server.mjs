@@ -28,13 +28,30 @@ import { loadHostRuntimeSettings } from "./host-config.mjs";
 
 const SOURCE_RECEIPT_TTL_MS = 300_000;
 
+const CAPABILITY_REQUIRED_PERMISSIONS = Object.freeze({
+  issues: Object.freeze(["metadata", "issues"]),
+  pull_requests: Object.freeze(["metadata", "pull_requests"]),
+  comments: Object.freeze(["metadata", "issues"]),
+  commits: Object.freeze(["metadata", "contents"]),
+  releases: Object.freeze(["metadata", "contents"]),
+  timelines: Object.freeze(["metadata", "issues"]),
+  reviews: Object.freeze(["metadata", "pull_requests"]),
+  discussions: Object.freeze(["metadata", "discussions"]),
+  project_current: Object.freeze(["metadata", "organization_projects"]),
+  project_history: Object.freeze(["metadata", "organization_projects"]),
+  issue_field_history: Object.freeze(["metadata", "issues"]),
+  content_edits: Object.freeze(["metadata", "issues"]),
+  relationships: Object.freeze(["metadata", "issues"]),
+});
+
 /**
  * Builds the privileged sourceVerifier callback for controls configuration proposals.
  * Verifies every requested repository live via probeRepository (requiring public visibility
- * and approved immutable ID/installationId/slug/families) and checks metrics against
+ * and approved immutable ID/installationId/slug/families), verifies actual read-only GitHub App
+ * token grant permissions before attesting permissionVerified, and checks metrics against
  * approvedPolicyVersions. Projects require explicit external receipts and fail closed here.
  */
-export function createHostSourceVerifier({ hostConfig, probeRepository, now = Date.now }) {
+export function createHostSourceVerifier({ hostConfig, probeRepository, getGrantMetadata, now = Date.now }) {
   const approvedRepos = new Map(hostConfig.pipelineConfig.repositories.map((repo) => [String(repo.id), repo]));
   const approvedPolicySet = new Set(hostConfig.approvedPolicyVersions);
 
@@ -63,6 +80,22 @@ export function createHostSourceVerifier({ hostConfig, probeRepository, now = Da
       ) {
         throw new ControlError(409, "Repository public visibility verification failed");
       }
+
+      const grant = getGrantMetadata?.();
+      if (!grant || grant.repositorySelection !== "selected" || !grant.permissions) {
+        throw new ControlError(409, "GitHub App installation grant metadata is unavailable or overly broad");
+      }
+      const permEntries = Object.entries(grant.permissions);
+      if (permEntries.length === 0 || permEntries.some(([, level]) => level !== "read")) {
+        throw new ControlError(409, "GitHub App installation grant must be strictly read-only");
+      }
+      for (const cap of requested.capabilities) {
+        const requiredPerms = CAPABILITY_REQUIRED_PERMISSIONS[cap];
+        if (!requiredPerms || requiredPerms.some((perm) => grant.permissions[perm] !== "read")) {
+          throw new ControlError(409, "GitHub App token grant does not authorize requested capability");
+        }
+      }
+
       repositories.push({
         id: requested.id,
         installationId: requested.installationId,
@@ -86,15 +119,15 @@ export function createHostSourceVerifier({ hostConfig, probeRepository, now = Da
 
     const metrics = document.metrics.map((metric) => {
       const approved = approvedPolicySet.has(metric.policyVersion);
-      if (metric.enabled && !approved) {
+      if (!approved) {
         throw new ControlError(409, "Metric policy version is not approved");
       }
       return {
         id: metric.id,
         policyVersion: metric.policyVersion,
         policyLink: metric.policyLink,
-        policyApproved: approved,
-        sourceTested: metric.enabled ? approved : false,
+        policyApproved: true,
+        sourceTested: metric.enabled,
         evidenceId: `${hostConfig.pipelineConfig.approvalReceipt}:${metric.id}`,
       };
     });
@@ -109,6 +142,22 @@ export function createHostSourceVerifier({ hostConfig, probeRepository, now = Da
       projects: [],
       metrics,
     };
+  };
+}
+
+function combineSignals(left, right) {
+  if (!left) return right;
+  if (!right) return left;
+  return AbortSignal.any([left, right]);
+}
+
+function createShutdownAwareFetch(baseFetch, shutdownSignal) {
+  return (input, init) => {
+    if (shutdownSignal.aborted) {
+      return Promise.reject(new Error("host_shutting_down"));
+    }
+    const existingSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return baseFetch(input, { ...init, signal: combineSignals(existingSignal, shutdownSignal) });
   };
 }
 
@@ -143,9 +192,12 @@ export async function createProductionHost({
   let shuttingDown = false;
   let loopController = null;
   let loopPromise = null;
-  let closed = false;
+  let stopPromise = null;
+  const shutdownController = new AbortController();
 
   const cleanupOnStartupFailure = async () => {
+    shuttingDown = true;
+    shutdownController.abort();
     try {
       if (runtime) await runtime.stop();
     } catch {
@@ -175,9 +227,9 @@ export async function createProductionHost({
         max: settings.pgPoolMax,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 5_000,
-        query_timeout: 10_000,
-        statement_timeout: 8_000,
-        lock_timeout: 8_000,
+        query_timeout: 35_000,
+        statement_timeout: 30_000,
+        lock_timeout: 10_000,
       });
       pool.on("error", () => {
         // Never print raw connection strings or credentials.
@@ -193,24 +245,31 @@ export async function createProductionHost({
       tombstoneDirectory: settings.paths.checkpointAuthorityDir,
     });
 
-    const repoIdsByInstallation = new Map([
-      [settings.hostConfig.installationId, settings.hostConfig.pipelineConfig.repositories.map((repo) => repo.id)],
-    ]);
+    const shutdownGithubFetch = createShutdownAwareFetch(githubFetch, shutdownController.signal);
+    // Do NOT pass a combined multi-repo `repository_ids` array on host token exchange: GitHub rejects
+    // the entire token exchange with HTTP 422 if any single repo is archived/removed. Instead, enforce
+    // least privilege via GitHub's "Only select repositories" installation scope plus per-repo allowlists.
     tokenProvider = components.github.createGithubAppTokenProvider({
       appId: settings.secrets.githubAppId,
       privateKey: settings.secrets.githubAppPrivateKey,
       installationIds: [settings.hostConfig.installationId],
-      repositoryIdsByInstallation: repoIdsByInstallation,
-      fetch: githubFetch,
+      fetch: shutdownGithubFetch,
       now,
     });
-    const authAwareFetch = tokenProvider.createAuthAwareFetch(githubFetch);
+    const authAwareFetch = tokenProvider.createAuthAwareFetch(shutdownGithubFetch);
 
     const githubClient = new components.github.GithubReadClient({
       apiOrigin: "https://api.github.com",
       token: tokenProvider.token,
       checkpoints,
       fetch: authAwareFetch,
+      sleep: async (ms) => {
+        try {
+          await delay(ms, undefined, { signal: shutdownController.signal });
+        } catch {
+          throw new Error("host_shutting_down");
+        }
+      },
       now,
     });
 
@@ -218,7 +277,8 @@ export async function createProductionHost({
       if (shuttingDown) throw new Error("host_shutting_down");
     };
 
-    const collectionSource = createGithubCollectionSource({
+    // Dedicated probe helper for controls configuration proposal verification only.
+    const controlsProbeSource = createGithubCollectionSource({
       client: githubClient,
       sourceId: settings.hostConfig.sourceId,
       repositories: settings.hostConfig.pipelineConfig.repositories,
@@ -235,30 +295,63 @@ export async function createProductionHost({
 
     const sourceVerifier = createHostSourceVerifier({
       hostConfig: settings.hostConfig,
-      probeRepository: collectionSource.probeRepository,
+      probeRepository: controlsProbeSource.probeRepository,
+      getGrantMetadata: () => tokenProvider.getLastGrantMetadata(settings.hostConfig.sourceId),
       now,
     });
 
     const knownMetricIds = components.metrics.metricRegistryV1.metrics.map((metric) => metric.id);
+    const expectedConfigDigest = settings.hostConfig.configDigest;
+    const expectedApprovalReceipt = settings.hostConfig.pipelineConfig.approvalReceipt;
+    const expectedConfigVersion = settings.hostConfig.pipelineConfig.version;
+    const roleVersion = settings.hostConfig.roles.version;
+    const roleActors = settings.hostConfig.roles.actors;
+
+    const configurationAuthorityCurrent = (binding) => {
+      if (shuttingDown || !binding || typeof binding !== "object") return false;
+      if (binding.roleVersion !== roleVersion || binding.approverRoleVersion !== roleVersion) return false;
+      const actorId = String(binding.actorId ?? "");
+      const approverId = String(binding.approverId ?? "");
+      if (!actorId || !approverId) return false;
+      const actorRoles = roleActors.get(actorId);
+      const approverRoles = roleActors.get(approverId);
+      return Boolean(actorRoles?.includes("operator") && approverRoles?.includes("operator"));
+    };
+
+    const policyComparisonAuthorityCurrent = (binding) => {
+      if (shuttingDown || !binding || typeof binding !== "object") return false;
+      if (binding.configurationHash !== expectedConfigDigest || binding.roleVersion !== roleVersion) return false;
+      const actorRoles = roleActors.get(String(binding.actorId ?? ""));
+      return Boolean(actorRoles?.includes("reviewer"));
+    };
+
+    const configurationAuthorityEpoch = (binding) => {
+      if (shuttingDown || !binding || typeof binding !== "object") return null;
+      if (
+        binding.configurationHash !== expectedConfigDigest ||
+        binding.configurationVersion !== expectedConfigVersion
+      ) {
+        return null;
+      }
+      return `${roleVersion}:${expectedConfigDigest.slice(0, 16)}`;
+    };
 
     const controlsAuthentication = {
       provider: oauthProvider,
       origin: settings.hostConfig.controlsOrigin,
       loginSuccessPath: settings.hostConfig.loginSuccessPath,
       rolesForActor: (actorId) => ({
-        roles: [...(settings.hostConfig.roles.actors.get(String(actorId)) ?? [])],
-        version: settings.hostConfig.roles.version,
+        roles: [...(roleActors.get(String(actorId)) ?? [])],
+        version: roleVersion,
       }),
       approvedPolicyVersions: [...settings.hostConfig.approvedPolicyVersions],
       knownMetricIds,
       sourceVerifier,
+      configurationAuthorityCurrent,
       now,
     };
 
-    const expectedConfigDigest = settings.hostConfig.configDigest;
-    const expectedApprovalReceipt = settings.hostConfig.pipelineConfig.approvalReceipt;
-
-    // Keep createPipeline's built-in defaultSource (constructed internally via createGithubCollectionSource)
+    // Keep createPipeline's built-in defaultSource (and its assertRunConfiguration-guarded probeRepository)
     // active so comments/content-edit inventories, onUnavailable, and useRestSnapshotRevisions stay wired.
     runtime = await createPipeline({
       components,
@@ -268,10 +361,11 @@ export async function createProductionHost({
       config: settings.hostConfig.pipelineConfig,
       githubClient,
       sourceId: settings.hostConfig.sourceId,
-      probeRepository: collectionSource.probeRepository,
       cursorSecret: settings.secrets.cursorSecret,
       webhookSecrets: [...settings.secrets.webhookSecrets],
       controlsAuthentication,
+      configurationAuthorityEpoch,
+      policyComparisonAuthorityCurrent,
       verifyConfiguration: async (candidate) => {
         if (shuttingDown) return false;
         if (!candidate || candidate.approvalReceipt !== expectedApprovalReceipt) return false;
@@ -316,23 +410,26 @@ export async function createProductionHost({
         `webhook=${addresses.webhook.address}:${addresses.webhook.port})`,
     );
 
-    async function stop() {
-      if (closed) return;
-      shuttingDown = true;
-      loopController?.abort();
-      if (loopPromise) {
-        await loopPromise;
-      }
-      // Await full pipeline + HTTP drain BEFORE touching SQLite or PostgreSQL pools.
-      // If runtime.stop() rejects, propagate without closing stores beneath active work.
-      await runtime.stop();
-      closed = true;
-      tokenProvider.invalidateAll();
-      controlsStore.close();
-      if (pool) {
-        await pool.end();
-      }
-      log("host: graceful drain complete; stores closed");
+    function stop() {
+      if (stopPromise) return stopPromise;
+      stopPromise = (async () => {
+        shuttingDown = true;
+        loopController?.abort();
+        shutdownController.abort();
+        if (loopPromise) {
+          await loopPromise;
+        }
+        // Await full pipeline + HTTP drain BEFORE touching SQLite or PostgreSQL pools.
+        // If runtime.stop() rejects, propagate without closing stores beneath active work.
+        await runtime.stop();
+        tokenProvider.invalidateAll();
+        controlsStore.close();
+        if (pool) {
+          await pool.end();
+        }
+        log("host: graceful drain complete; stores closed");
+      })();
+      return stopPromise;
     }
 
     return {
@@ -341,6 +438,11 @@ export async function createProductionHost({
       settings,
       controlsStore,
       tokenProvider,
+      authority: Object.freeze({
+        configurationAuthorityCurrent,
+        policyComparisonAuthorityCurrent,
+        configurationAuthorityEpoch,
+      }),
       stop,
     };
   } catch (error) {
@@ -349,26 +451,74 @@ export async function createProductionHost({
   }
 }
 
-async function main() {
-  const host = await createProductionHost();
-  let stopping = null;
+/**
+ * Boots the production host with persistent SIGTERM/SIGINT handlers registered BEFORE startup
+ * (so signals during startup or repeated signals during drain never hard-kill mid-transaction)
+ * and unregisters them after drain completes so Node's event loop exits cleanly without hanging.
+ */
+export async function runHostProcess({
+  createHost = createProductionHost,
+  signalTarget = process,
+  log = (msg) => console.info(msg),
+  logError = (msg) => console.error(msg),
+  onExitCode = (code) => {
+    process.exitCode = code;
+  },
+} = {}) {
+  let host = null;
+  let pendingSignal = null;
+  let drainPromise = null;
 
-  const handleSignal = (signal) => {
-    if (stopping) return;
-    console.info(`host: received ${signal}; draining active work`);
-    stopping = host
-      .stop()
-      .then(() => {
-        process.exitCode = 0;
-      })
-      .catch(() => {
-        console.error("host: graceful drain failed; database handles left unforced");
-        process.exitCode = 1;
-      });
+  const detachSignals = () => {
+    signalTarget.off("SIGTERM", onSigterm);
+    signalTarget.off("SIGINT", onSigint);
   };
 
-  process.once("SIGTERM", () => handleSignal("SIGTERM"));
-  process.once("SIGINT", () => handleSignal("SIGINT"));
+  const initiateDrain = (signal, activeHost) => {
+    if (drainPromise) return drainPromise;
+    log(`host: received ${signal}; draining active work`);
+    drainPromise = activeHost
+      .stop()
+      .then(() => {
+        onExitCode(0);
+      })
+      .catch(() => {
+        logError("host: graceful drain failed; database handles left unforced");
+        onExitCode(1);
+      })
+      .finally(() => {
+        detachSignals();
+      });
+    return drainPromise;
+  };
+
+  const handleSignal = (signal) => {
+    if (drainPromise) return;
+    if (!host) {
+      pendingSignal = pendingSignal ?? signal;
+      log(`host: received ${signal} during startup; will drain immediately once initialized`);
+      return;
+    }
+    void initiateDrain(signal, host);
+  };
+
+  const onSigterm = () => handleSignal("SIGTERM");
+  const onSigint = () => handleSignal("SIGINT");
+
+  signalTarget.on("SIGTERM", onSigterm);
+  signalTarget.on("SIGINT", onSigint);
+
+  try {
+    host = await createHost();
+  } catch (error) {
+    detachSignals();
+    throw error;
+  }
+
+  if (pendingSignal) {
+    await initiateDrain(pendingSignal, host);
+  }
+  return host;
 }
 
 const isEntrypoint = (() => {
@@ -381,7 +531,7 @@ const isEntrypoint = (() => {
 })();
 
 if (isEntrypoint) {
-  main().catch((error) => {
+  runHostProcess().catch((error) => {
     // Emit only safe error codes/messages; never dump raw secrets, tokens, or connection URIs.
     const safeCode =
       error && typeof error === "object" && typeof error.code === "string" ? error.code : "startup_failed";

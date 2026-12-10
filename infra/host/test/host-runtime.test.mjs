@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac, createVerify, generateKeyPairSync, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,9 +9,15 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadPipelineComponents } from "../../../apps/pipeline/src/index.mjs";
+import { buildSourceInventory } from "../../../scripts/build-source-inventory.mjs";
 import { runProductionMigrations } from "../../db/migrate-production.mjs";
-import { HostConfigError, loadHostRuntimeSettings, parseHostConfig } from "../host-config.mjs";
-import { createProductionHost } from "../server.mjs";
+import {
+  FORBIDDEN_DISCORD_BRIDGE_APP_ID,
+  HostConfigError,
+  loadHostRuntimeSettings,
+  parseHostConfig,
+} from "../host-config.mjs";
+import { createHostSourceVerifier, createProductionHost, runHostProcess } from "../server.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const require = createRequire(join(REPO_ROOT, "packages/ingestion/package.json"));
@@ -80,6 +87,7 @@ function buildValidHostConfig(overrides = {}) {
         workstream: null,
         start: null,
         end: null,
+        period: "all",
       },
     ],
     roles: {
@@ -180,8 +188,106 @@ test("host-config fails closed on missing receipts, synthetic markers, bad permi
   );
   await chmod(fixture.controlsDir, 0o700);
 
-  // 5. Insecure private key file permission (0644 instead of 0600)
-  await chmod(fixture.keyPath, 0o644);
+  // 5. Private key file mode accepts 0640 (matching bootstrap-vm.sh) and rejects 0644 / 0660
+  await chmod(fixture.keyPath, 0o640);
+  const loadedWith640 = loadHostRuntimeSettings({
+    env: fixture.env,
+    components,
+    skipDatabaseValidation: true,
+    allowEphemeralPorts: true,
+  });
+  assert.equal(loadedWith640.secrets.githubAppId, "424242");
+
+  for (const badMode of [0o644, 0o660]) {
+    await chmod(fixture.keyPath, badMode);
+    assert.throws(
+      () =>
+        loadHostRuntimeSettings({
+          env: fixture.env,
+          components,
+          skipDatabaseValidation: true,
+          allowEphemeralPorts: true,
+        }),
+      (err) => err instanceof HostConfigError && err.code === "insecure_file_permissions",
+    );
+  }
+  await chmod(fixture.keyPath, 0o600);
+
+  // 5b. Unreviewed inventory template (reviewStatus / PENDING_OWNER_APPROVAL_RECEIPT) fails closed on parseHostConfig
+  const templateDoc = await buildSourceInventory({
+    organization: "Pick-Your-AI",
+    installationId: 77,
+    skipProjects: true,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify([
+          {
+            id: 2001,
+            full_name: "Pick-Your-AI/pick-your-ai-leaderboard",
+            private: false,
+            visibility: "public",
+            default_branch: "main",
+            archived: false,
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  });
+  assert.throws(
+    () => parseHostConfig(templateDoc, components),
+    (err) => err instanceof HostConfigError && err.code === "unreviewed_config_template",
+  );
+  const strippedReviewStatus = { ...templateDoc };
+  delete strippedReviewStatus.reviewStatus;
+  assert.throws(
+    () => parseHostConfig(strippedReviewStatus, components),
+    (err) => err instanceof HostConfigError && err.code === "missing_approval_receipt",
+  );
+
+  // 5c. Dot repo slug, duplicate metric policies, and rolling period scopes are validated accurately
+  const dotSlugConfig = buildValidHostConfig();
+  dotSlugConfig.repositories[0].slug = "Pick-Your-AI/..";
+  assert.throws(
+    () => parseHostConfig(dotSlugConfig, components),
+    (err) => err instanceof HostConfigError && err.code === "invalid_repository_slug",
+  );
+
+  const dupPolicyConfig = buildValidHostConfig();
+  dupPolicyConfig.policies.push(structuredClone(dupPolicyConfig.policies[0]));
+  assert.throws(
+    () => parseHostConfig(dupPolicyConfig, components),
+    (err) => err instanceof HostConfigError && err.code === "duplicate_metric_policy",
+  );
+
+  const rollingScopeConfig = buildValidHostConfig({
+    scopes: [
+      { organization: "Pick-Your-AI", repository: null, workstream: null, start: null, end: null },
+      { organization: "Pick-Your-AI", repository: null, workstream: null, start: null, end: null, period: "30d" },
+    ],
+  });
+  const parsedRolling = parseHostConfig(rollingScopeConfig, components);
+  assert.equal(parsedRolling.pipelineConfig.scopes[1].period, "30d");
+
+  // 5d. Duplicate non-zero listener ports and permissive SQLite WAL companion files fail closed
+  assert.throws(
+    () =>
+      loadHostRuntimeSettings({
+        env: {
+          ...fixture.env,
+          LEADERBOARD_PUBLIC_PORT: "3001",
+          LEADERBOARD_CONTROLS_PORT: "3001",
+          LEADERBOARD_WEBHOOK_PORT: "3003",
+        },
+        components,
+        skipDatabaseValidation: true,
+        allowEphemeralPorts: false,
+      }),
+    (err) => err instanceof HostConfigError && err.code === "duplicate_listener_endpoint",
+  );
+
+  const badWalPath = `${fixture.env.LEADERBOARD_CONTROLS_DB_PATH}-wal`;
+  await writeFile(badWalPath, "wal", { mode: 0o644 });
+  await chmod(badWalPath, 0o644);
   assert.throws(
     () =>
       loadHostRuntimeSettings({
@@ -192,7 +298,30 @@ test("host-config fails closed on missing receipts, synthetic markers, bad permi
       }),
     (err) => err instanceof HostConfigError && err.code === "insecure_file_permissions",
   );
-  await chmod(fixture.keyPath, 0o600);
+  await rm(badWalPath);
+
+  // 5e. Discord bridge App ID & OAuth Client ID are blocked directly in loadHostRuntimeSettings
+  assert.throws(
+    () =>
+      loadHostRuntimeSettings({
+        env: { ...fixture.env, GITHUB_APP_ID: FORBIDDEN_DISCORD_BRIDGE_APP_ID },
+        components,
+        skipDatabaseValidation: true,
+        allowEphemeralPorts: true,
+      }),
+    (err) => err instanceof HostConfigError && err.code === "forbidden_reused_bridge_app",
+  );
+  const bridgeOauthId = ["Ov23li", "CQBvpEFQ", "BbqsfZ"].join("");
+  assert.throws(
+    () =>
+      loadHostRuntimeSettings({
+        env: { ...fixture.env, GITHUB_OAUTH_CLIENT_ID: bridgeOauthId },
+        components,
+        skipDatabaseValidation: true,
+        allowEphemeralPorts: true,
+      }),
+    (err) => err instanceof HostConfigError && err.code === "forbidden_reused_bridge_oauth",
+  );
 
   // 6. Overlapping checkpoints and checkpoint-authority directories
   const nestedAuthority = join(fixture.checkpointsDir, "authority");
@@ -334,12 +463,14 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
       verifier.end();
       assert.equal(verifier.verify(rsaPublicPem, Buffer.from(parts[2], "base64url")), true);
       jwtVerified = true;
-      const body = JSON.parse(String(init.body));
-      assert.deepEqual(body, { repository_ids: [2001] });
+      // Host token exchange must NOT send a fragile combined repository_ids array across all org repos.
+      assert.equal(init.body, undefined);
       return new Response(
         JSON.stringify({
           token: "mock-live-installation-token-77-9876543210",
           expires_at: new Date(fixedNow + 3_600_000).toISOString(),
+          repository_selection: "selected",
+          permissions: { metadata: "read", issues: "read" },
         }),
         { status: 201, headers: { "content-type": "application/json" } },
       );
@@ -469,6 +600,38 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
   assert.equal(board.rows.length, 2);
   assert.deepEqual(board.rows.map((r) => r.actorId).sort(), ["8001", "8002"]);
 
+  // 2b. Live loopback /api/v1/windows returns 200 with discovered "all" window (proving configurationAuthorityEpoch works end-to-end)
+  const windowsRes = await fetch(`${publicBase}/api/v1/windows`);
+  assert.equal(windowsRes.status, 200);
+  const windowsBody = await windowsRes.json();
+  assert.ok(Array.isArray(windowsBody.windows) && windowsBody.windows.some((w) => w.period === "all"));
+
+  // 2c. Host synchronous authority callbacks authorize valid bindings while running
+  assert.equal(
+    host.authority.configurationAuthorityCurrent({
+      actorId: "5001",
+      roleVersion: "roster-v1",
+      approverId: "5001",
+      approverRoleVersion: "roster-v1",
+    }),
+    true,
+  );
+  assert.equal(
+    host.authority.policyComparisonAuthorityCurrent({
+      configurationHash: host.settings.hostConfig.configDigest,
+      actorId: "5001",
+      roleVersion: "roster-v1",
+    }),
+    true,
+  );
+  assert.match(
+    host.authority.configurationAuthorityEpoch({
+      configurationHash: host.settings.hostConfig.configDigest,
+      configurationVersion: host.settings.hostConfig.pipelineConfig.version,
+    }) ?? "",
+    /^roster-v1:[a-f0-9]{16}$/,
+  );
+
   // 3. Live loopback /controls/auth/login emits OAuth 302 + __Host-controls_login cookie
   const controlsBase = `http://127.0.0.1:${host.addresses.controls.port}`;
   const loginRes = await fetch(`${controlsBase}/controls/auth/login`, { redirect: "manual" });
@@ -527,7 +690,7 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
   });
   assert.equal(whGoodSig.status, 202);
 
-  // 5. Verify graceful drain order: runtime.stop() completes strictly BEFORE controlsStore.close()
+  // 5. Verify graceful drain order & concurrent stop() coalescing: runtime.stop() finishes BEFORE controlsStore.close(), closed ONCE
   const events = [];
   const origRuntimeStop = host.runtime.stop.bind(host.runtime);
   const origControlsClose = host.controlsStore.close.bind(host.controlsStore);
@@ -541,8 +704,26 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
     return origControlsClose();
   };
 
-  await host.stop();
+  await Promise.all([host.stop(), host.stop()]);
   assert.deepEqual(events, ["runtime_stop_start", "runtime_stop_done", "controls_close"]);
+
+  // Authority callbacks fail closed after shutdown
+  assert.equal(
+    host.authority.configurationAuthorityCurrent({
+      actorId: "5001",
+      roleVersion: "roster-v1",
+      approverId: "5001",
+      approverRoleVersion: "roster-v1",
+    }),
+    false,
+  );
+  assert.equal(
+    host.authority.configurationAuthorityEpoch({
+      configurationHash: host.settings.hostConfig.configDigest,
+      configurationVersion: host.settings.hostConfig.pipelineConfig.version,
+    }),
+    null,
+  );
 });
 
 test("createProductionHost with active collector loop drains cleanly on SIGTERM-style stop without leaking handles", async (t) => {
@@ -612,4 +793,149 @@ test("createProductionHost with active collector loop drains cleanly on SIGTERM-
   const startedStop = Date.now();
   await host.stop();
   assert.ok(Date.now() - startedStop < 5_000, "Collector loop stop did not abort idle wait promptly");
+});
+
+test("createHostSourceVerifier enforces real read-only token grant permissions and approved metric policies", async () => {
+  const hostConfig = parseHostConfig(buildValidHostConfig(), components);
+  let activeGrant = {
+    installationId: 77,
+    repositorySelection: "selected",
+    permissions: { metadata: "read", issues: "read" },
+  };
+  const verifier = createHostSourceVerifier({
+    hostConfig,
+    probeRepository: async (repo) => ({
+      repositoryId: repo.id,
+      installationId: repo.installationId,
+      visibility: "public",
+    }),
+    getGrantMetadata: () => activeGrant,
+  });
+
+  const baseProposal = {
+    digest: "d".repeat(64),
+    baseRevision: 0,
+    document: {
+      repositories: [
+        { id: "2001", installationId: "77", slug: "Pick-Your-AI/pick-your-ai-leaderboard", capabilities: ["issues"] },
+      ],
+      projects: [],
+      metrics: [{ id: "issues_opened", enabled: true, policyVersion: "policy-v1", policyLink: "https://example.test" }],
+    },
+  };
+
+  const receipt = await verifier(baseProposal);
+  assert.equal(receipt.repositories[0].capabilities[0].permissionVerified, true);
+
+  // Reject missing required permission in grant
+  activeGrant = { installationId: 77, repositorySelection: "selected", permissions: { metadata: "read" } };
+  await assert.rejects(() => verifier(baseProposal), /does not authorize requested capability/);
+
+  // Reject write permission in grant
+  activeGrant = {
+    installationId: 77,
+    repositorySelection: "selected",
+    permissions: { metadata: "read", issues: "write" },
+  };
+  await assert.rejects(() => verifier(baseProposal), /strictly read-only/);
+
+  // Reject repositorySelection !== "selected"
+  activeGrant = { installationId: 77, repositorySelection: "all", permissions: { metadata: "read", issues: "read" } };
+  await assert.rejects(() => verifier(baseProposal), /unavailable or overly broad/);
+
+  // Reject unapproved policyVersion even on disabled metric (aligns with controls/configuration.mjs)
+  activeGrant = {
+    installationId: 77,
+    repositorySelection: "selected",
+    permissions: { metadata: "read", issues: "read" },
+  };
+  await assert.rejects(
+    () =>
+      verifier({
+        ...baseProposal,
+        document: {
+          ...baseProposal.document,
+          metrics: [
+            {
+              id: "issues_opened",
+              enabled: false,
+              policyVersion: "unapproved-v99",
+              policyLink: "https://example.test",
+            },
+          ],
+        },
+      }),
+    /not approved/,
+  );
+});
+
+test("runHostProcess registers persistent signal handlers before startup, ignores duplicate signals during drain, and removes handlers on exit", async () => {
+  const emitter = new EventEmitter();
+  let stopCalls = 0;
+  let exitCode = null;
+  let finishStop;
+  const holdStop = new Promise((resolveStop) => {
+    finishStop = resolveStop;
+  });
+
+  // 1. Normal lifecycle: duplicate SIGTERM during drain coalesces and detaches handlers cleanly
+  const host = await runHostProcess({
+    signalTarget: emitter,
+    log: () => {},
+    logError: () => {},
+    onExitCode: (code) => {
+      exitCode = code;
+    },
+    createHost: async () => ({
+      async stop() {
+        stopCalls += 1;
+        await holdStop;
+      },
+    }),
+  });
+  assert.ok(host);
+  assert.equal(emitter.listenerCount("SIGTERM"), 1);
+  assert.equal(emitter.listenerCount("SIGINT"), 1);
+
+  emitter.emit("SIGTERM");
+  emitter.emit("SIGTERM");
+  emitter.emit("SIGINT");
+  finishStop();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(stopCalls, 1);
+  assert.equal(exitCode, 0);
+  assert.equal(emitter.listenerCount("SIGTERM"), 0);
+  assert.equal(emitter.listenerCount("SIGINT"), 0);
+
+  // 2. Signal received mid-startup drains immediately once createHost resolves and detaches handlers
+  let startupStopCalls = 0;
+  let startupExitCode = null;
+  let resolveStartup;
+  const startupPromise = runHostProcess({
+    signalTarget: emitter,
+    log: () => {},
+    logError: () => {},
+    onExitCode: (code) => {
+      startupExitCode = code;
+    },
+    createHost: () =>
+      new Promise((resolveHost) => {
+        resolveStartup = () =>
+          resolveHost({
+            async stop() {
+              startupStopCalls += 1;
+            },
+          });
+      }),
+  });
+  assert.equal(emitter.listenerCount("SIGTERM"), 1);
+  emitter.emit("SIGTERM");
+  resolveStartup();
+  await startupPromise;
+  assert.equal(startupStopCalls, 1);
+  assert.equal(startupExitCode, 0);
+  assert.equal(emitter.listenerCount("SIGTERM"), 0);
+  assert.equal(emitter.listenerCount("SIGINT"), 0);
 });

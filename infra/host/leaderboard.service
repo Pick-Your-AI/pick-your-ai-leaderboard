@@ -1,9 +1,9 @@
 # Hardened single-instance systemd unit for the Pick Your AI Leaderboard Node.js 24 backend (issue #48).
 # Install at: /etc/systemd/system/leaderboard.service
 #
-# Required host permissions before enabling:
+# Required host permissions before enabling (enforced by infra/hosting/scripts/bootstrap-vm.sh):
 #   - /etc/leaderboard/secrets.env          0600 root:root (systemd reads EnvironmentFile as root)
-#   - /etc/leaderboard/github-app.pem       0600 leaderboard:leaderboard
+#   - /etc/leaderboard/github-app.pem       0640 root:leaderboard (or 0600 leaderboard:leaderboard)
 #   - /etc/leaderboard/host-config.json     0640 root:leaderboard
 #   - /etc/leaderboard/ca-certificate.crt   0644 root:leaderboard
 #   - /var/lib/leaderboard/                 0750 root:leaderboard

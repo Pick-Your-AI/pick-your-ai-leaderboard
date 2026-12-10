@@ -11,8 +11,8 @@
  * host remains fail-closed until an owner explicitly reviews and signs off.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createGithubAppTokenProvider, nextRestLink } from "../packages/github/dist/index.js";
 import { metricRegistryV1, stableJSON } from "../packages/metrics/dist/index.js";
@@ -28,6 +28,7 @@ const DEFAULT_API_VERSION = "2022-11-28";
 const DEFAULT_ORGANIZATION = "Pick-Your-AI";
 const MAX_REST_PAGES = 20;
 const MAX_GRAPHQL_PAGES = 20;
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_FAMILIES = Object.freeze(["issues", "pull_requests"]);
 const SECRET_LEAK_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/;
@@ -118,9 +119,93 @@ function assertTrustedGithubUrl(rawUrl) {
   return parsed.href;
 }
 
+export async function writeOutputNoFollow(filePath, content, mode = 0o640) {
+  let handle;
+  try {
+    handle = await open(
+      filePath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
+      mode,
+    );
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ELOOP") {
+      fail("unsafe_output_path", "Refusing to write output through a symbolic link");
+    }
+    fail("output_write_failed", "Failed to open output path safely");
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      fail("unsafe_output_path", "Output path must be a regular file");
+    }
+    await handle.writeFile(content, "utf8");
+    if (process.platform !== "win32") {
+      await handle.chmod(mode);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+function readRegularFileNoFollow(filePath, maxBytes, label) {
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ELOOP") {
+      fail("invalid_file", `${label} must be a regular non-symlink file`);
+    }
+    fail("invalid_file", `${label} does not exist or is unreadable`);
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
+      fail("invalid_file", `${label} must be a regular file within size limits`);
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function readBoundedJson(response, maxBytes = MAX_RESPONSE_BYTES) {
+  if (!response.body) return {};
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const item = await reader.read();
+      if (item.done) break;
+      total += item.value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        fail("response_too_large", "GitHub API response exceeded byte limit");
+      }
+      chunks.push(item.value);
+    }
+    if (total === 0) return {};
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(merged);
+    try {
+      return text.trim() ? JSON.parse(text) : {};
+    } catch {
+      fail("invalid_json_response", "GitHub API returned malformed JSON");
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 async function githubJsonRequest(
   url,
-  { method = "GET", token, body, fetchImpl = globalThis.fetch, timeoutMs = 15_000 },
+  { method = "GET", token, body, fetchImpl = globalThis.fetch, timeoutMs = 15_000, maxBytes = MAX_RESPONSE_BYTES },
 ) {
   const safeUrl = assertTrustedGithubUrl(url);
   const headers = {
@@ -146,7 +231,7 @@ async function githubJsonRequest(
     void response.body?.cancel().catch(() => undefined);
     fail("github_api_error", `GitHub API returned HTTP ${response.status}`);
   }
-  const data = await response.json();
+  const data = await readBoundedJson(response, maxBytes);
   return { data, link: response.headers.get("link") };
 }
 
@@ -165,6 +250,9 @@ async function fetchOrganizationRepositories({ organization, token, fetchImpl })
     items.push(...data);
     nextUrl = nextRestLink(link) ?? null;
   }
+  if (nextUrl) {
+    fail("pagination_limit_exceeded", "Repository listing exceeded pagination safety limit");
+  }
   return items;
 }
 
@@ -172,6 +260,7 @@ async function fetchOrganizationProjects({ organization, token, fetchImpl }) {
   const nodes = [];
   const seenCursors = new Set();
   let after = null;
+  let finished = false;
 
   for (let page = 0; page < MAX_GRAPHQL_PAGES; page += 1) {
     const { data } = await githubJsonRequest(`${GITHUB_API_ORIGIN}/graphql`, {
@@ -193,7 +282,10 @@ async function fetchOrganizationProjects({ organization, token, fetchImpl }) {
     for (const node of connection.nodes) {
       if (node && typeof node === "object") nodes.push(node);
     }
-    if (!connection.pageInfo?.hasNextPage) break;
+    if (!connection.pageInfo?.hasNextPage) {
+      finished = true;
+      break;
+    }
     const endCursor = connection.pageInfo.endCursor;
     if (typeof endCursor !== "string" || !endCursor || seenCursors.has(endCursor)) {
       fail("pagination_cycle", "Invalid or repeated GraphQL endCursor");
@@ -201,13 +293,16 @@ async function fetchOrganizationProjects({ organization, token, fetchImpl }) {
     seenCursors.add(endCursor);
     after = endCursor;
   }
+  if (!finished) {
+    fail("pagination_limit_exceeded", "Projects v2 listing exceeded pagination safety limit");
+  }
   return nodes;
 }
 
 function isStrictlyPublicRepo(repo) {
   if (!repo || typeof repo !== "object") return false;
   if (repo.private !== false) return false;
-  if (repo.visibility !== undefined && repo.visibility !== "public") return false;
+  if (repo.visibility !== "public") return false;
   return true;
 }
 
@@ -282,6 +377,10 @@ export function validateSourceInventory(document, { expectedOrganization = DEFAU
       !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo.slug)
     ) {
       fail("organization_mismatch", `repositories[${idx}].slug must belong to ${expectedOrganization}`);
+    }
+    const repoSegment = repo.slug.split("/")[1];
+    if (repoSegment === "." || repoSegment === "..") {
+      fail("invalid_repository", `repositories[${idx}].slug must not use dot segments`);
     }
     if (typeof repo.defaultBranch !== "string" || !repo.defaultBranch.trim()) {
       fail("invalid_repository", `repositories[${idx}].defaultBranch is required`);
@@ -403,6 +502,9 @@ export async function buildSourceInventory({
     .sort((a, b) => a.id - b.id);
 
   let projects = [];
+  if (!skipProjects && Array.isArray(allowProjects) && allowProjects.length > 0 && !token) {
+    fail("token_required_for_projects", "Authentication token is required when allowProjects is specified");
+  }
   if (!skipProjects && token) {
     const rawProjects = await fetchOrganizationProjects({ organization, token, fetchImpl });
     const allowProjectSet =
@@ -462,6 +564,7 @@ export async function buildSourceInventory({
         workstream: null,
         start: null,
         end: null,
+        period: "all",
       },
     ],
     roles: {
@@ -541,8 +644,8 @@ async function resolveCliToken(args, env = process.env) {
     if (!args.installationId) {
       fail("missing_installation_id", "--installation-id is required when authenticating with a GitHub App");
     }
-    assertPrivateFileMode(env.GITHUB_APP_PRIVATE_KEY_PATH, 0o600, "GITHUB_APP_PRIVATE_KEY_PATH");
-    const pem = readFileSync(env.GITHUB_APP_PRIVATE_KEY_PATH, "utf8");
+    assertPrivateFileMode(env.GITHUB_APP_PRIVATE_KEY_PATH, [0o600, 0o640], "GITHUB_APP_PRIVATE_KEY_PATH");
+    const pem = readRegularFileNoFollow(env.GITHUB_APP_PRIVATE_KEY_PATH, 65_536, "GITHUB_APP_PRIVATE_KEY_PATH");
     const provider = createGithubAppTokenProvider({
       appId: env.GITHUB_APP_ID,
       privateKey: pem,
@@ -560,9 +663,8 @@ async function resolveCliToken(args, env = process.env) {
 async function main(argv = process.argv.slice(2)) {
   const args = parseInventoryCliArgs(argv);
   if (args.validatePath) {
-    const st = lstatSync(args.validatePath);
-    if (!st.isFile() || st.isSymbolicLink()) fail("invalid_file", "Inventory file must be a regular non-symlink file");
-    const parsed = JSON.parse(await readFile(args.validatePath, "utf8"));
+    const raw = readRegularFileNoFollow(args.validatePath, 2 * 1024 * 1024, "Inventory file");
+    const parsed = JSON.parse(raw);
     const summary = validateSourceInventory(parsed, { expectedOrganization: args.organization });
     console.info(JSON.stringify(summary));
     return;
@@ -582,7 +684,7 @@ async function main(argv = process.argv.slice(2)) {
   const serialized = `${JSON.stringify(document, null, 2)}\n`;
   assertNoSecretLeak(serialized, token ? [token] : []);
   if (args.outputPath) {
-    await writeFile(args.outputPath, serialized, { encoding: "utf8", mode: 0o640 });
+    await writeOutputNoFollow(args.outputPath, serialized, 0o640);
     console.info(`Wrote sanitized inventory template to ${args.outputPath}`);
   } else {
     process.stdout.write(serialized);

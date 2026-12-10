@@ -28,8 +28,8 @@ WorkingDirectory=/opt/leaderboard/current
 EnvironmentFile=/etc/leaderboard/runtime.env
 
 # Resolve symlink target before exec so PID 1 of the service is Node running the canonical
-# immutable release path under /opt/leaderboard/releases/<sha>. Entrypoint tracked in #48.
-ExecStart=/bin/sh -c 'rel=$(readlink -f /opt/leaderboard/current) && exec /usr/bin/node "$rel/host/protected-host-server.mjs"'
+# immutable release path under /opt/leaderboard/releases/<sha> (implemented in issue #48).
+ExecStart=/bin/sh -c 'rel=$(readlink -f /opt/leaderboard/current) && exec /usr/bin/node "$rel/infra/host/server.mjs"'
 
 # Bounded graceful shutdown: SIGTERM initiates admission stop + in-flight batch drain.
 # Do NOT lower TimeoutStopSec below measured drain latency; never kill mid-SQLite-transaction.

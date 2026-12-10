@@ -50,7 +50,7 @@ test("validateProductionDatabaseUrl enforces sslmode=verify-full, CA certificate
   assert.equal(valid.ssl.rejectUnauthorized, true);
   assert.ok(valid.ssl.ca.includes("BEGIN CERTIFICATE"));
   assert.equal(valid.database, "leaderboard_staging");
-  assert.ok(!valid.connectionString.includes("sslmode="));
+  assert.ok(!valid.connectionString.includes("?"));
 
   // Valid verify-full URI using PGSSLROOTCERT fallback
   const validEnvCa = validateProductionDatabaseUrl(
@@ -58,6 +58,7 @@ test("validateProductionDatabaseUrl enforces sslmode=verify-full, CA certificate
     { PGSSLROOTCERT: caFile },
   );
   assert.equal(validEnvCa.caPath, caFile);
+  assert.ok(!validEnvCa.connectionString.includes("?"));
 
   // Reject missing or weaker sslmode
   for (const sslmode of ["", "disable", "prefer", "require", "verify-ca"]) {
@@ -71,6 +72,34 @@ test("validateProductionDatabaseUrl enforces sslmode=verify-full, CA certificate
       /sslmode=verify-full/,
     );
   }
+
+  // Reject unsupported or duplicate query params that could downgrade node-postgres TLS (e.g. ssl=0, ssl=no-verify, ssl=true)
+  for (const extra of ["ssl=0", "ssl=no-verify", "ssl=true", "sslcert=/tmp/client.crt", "statement_timeout=0"]) {
+    assert.throws(
+      () =>
+        validateProductionDatabaseUrl(
+          `postgresql://user:pass@private-db.internal:25060/leaderboard_prod?sslmode=verify-full&${extra}&sslrootcert=${encodeURIComponent(caFile)}`,
+          {},
+        ),
+      /unsupported query parameter/,
+    );
+  }
+  assert.throws(
+    () =>
+      validateProductionDatabaseUrl(
+        `postgresql://user:pass@private-db.internal:25060/leaderboard_prod?sslmode=verify-full&sslmode=verify-full&sslrootcert=${encodeURIComponent(caFile)}`,
+        {},
+      ),
+    /sslmode=verify-full/,
+  );
+  assert.throws(
+    () =>
+      validateProductionDatabaseUrl(
+        `postgresql://user:pass@private-db.internal:25060/leaderboard_prod?sslmode=verify-full&sslrootcert=${encodeURIComponent(caFile)}&sslrootcert=${encodeURIComponent(caFile)}`,
+        {},
+      ),
+    /repeat sslrootcert/,
+  );
 
   // Reject symlink CA, non-PEM CA, query host override, and placeholders
   assert.throws(
@@ -130,7 +159,7 @@ test("runProductionMigrations applies 001-008 + pipeline + optional modules idem
   const db = createPgliteAdapter(engine);
   const logs = [];
 
-  // 1. Dry-run reports all pending SQL files without mutating database
+  // 1. Dry-run reports all pending SQL + pipeline + discussionFeedback + derivedRetirement steps without mutating DB
   const preview = await runProductionMigrations({
     db,
     apply: false,
@@ -139,8 +168,13 @@ test("runProductionMigrations applies 001-008 + pipeline + optional modules idem
     log: (m) => logs.push(m),
   });
   assert.equal(preview.applied.length, 0);
-  assert.equal(preview.pending.length, INGESTION_MIGRATION_ORDER.length + 1);
+  assert.equal(preview.pending.length, INGESTION_MIGRATION_ORDER.length + 3);
+  assert.ok(preview.pending.includes("pipeline:migratePipeline"));
+  assert.ok(preview.pending.includes("pipeline:migrateDiscussionFeedback"));
+  assert.ok(preview.pending.includes("pipeline:001_derived_retirement.up.sql"));
   assert.equal(preview.pipelineMigrated, false);
+  assert.equal(preview.discussionFeedbackMigrated, false);
+  assert.equal(preview.derivedRetirementMigrated, false);
 
   // 2. Full apply (verifies 005 collection retirement and 006 delivery payload expiry coexist cleanly!)
   const first = await runProductionMigrations({
@@ -154,6 +188,19 @@ test("runProductionMigrations applies 001-008 + pipeline + optional modules idem
   assert.equal(first.pipelineMigrated, true);
   assert.equal(first.discussionFeedbackMigrated, true);
   assert.equal(first.derivedRetirementMigrated, true);
+
+  // 2b. Post-apply dry-run accurately reports 0 pending and all modules migrated
+  const postDryRun = await runProductionMigrations({
+    db,
+    apply: false,
+    enableDiscussionFeedback: true,
+    enableDerivedRetirement: true,
+    log: (m) => logs.push(m),
+  });
+  assert.deepEqual(postDryRun.pending, []);
+  assert.equal(postDryRun.pipelineMigrated, true);
+  assert.equal(postDryRun.discussionFeedbackMigrated, true);
+  assert.equal(postDryRun.derivedRetirementMigrated, true);
 
   // Confirm key tables from 001..008, migratePipeline, discussionFeedback, and derivedRetirement exist
   for (const relation of [

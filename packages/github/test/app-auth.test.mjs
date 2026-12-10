@@ -219,3 +219,166 @@ test("token provider handles 401 revocation on cached tokens cleanly and fails c
   );
   assert.equal(mintCount, beforeRevokeMints);
 });
+
+test("token provider coalesces concurrent 401 retries, clones Request bodies, skips ReadableStream retry, and guards invalidateAll", async () => {
+  let currentNow = Date.parse("2026-12-09T12:00:00.000Z");
+  let mintCount = 0;
+  let releaseSecondMint;
+  const secondMintStarted = new Promise((resolveStarted) => {
+    releaseSecondMint = resolveStarted;
+  });
+  let finishSecondMint;
+  const holdSecondMint = new Promise((resolveFinish) => {
+    finishSecondMint = resolveFinish;
+  });
+
+  const receivedPostBodies = [];
+  const baseFetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (url === "https://api.github.com/app/installations/8/access_tokens") {
+      mintCount += 1;
+      const num = mintCount;
+      if (num === 2) {
+        releaseSecondMint();
+        await holdSecondMint;
+      }
+      return new Response(
+        JSON.stringify({
+          token: `mock-concurrent-token-${num}-0123456789`,
+          expires_at: new Date(currentNow + 3_600_000).toISOString(),
+          repository_selection: "selected",
+          permissions: { metadata: "read", issues: "read" },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url === "https://api.github.com/graphql") {
+      const text = input instanceof Request ? await input.text() : String(init?.body ?? "");
+      if (headers.get("authorization") === "Bearer mock-concurrent-token-1-0123456789") {
+        return new Response(JSON.stringify({ message: "Bad credentials" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      receivedPostBodies.push(text);
+      return new Response(JSON.stringify({ data: { ok: true } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const provider = createGithubAppTokenProvider({
+    appId: "554433",
+    privateKey: rsaPrivatePem,
+    installationIds: [8],
+    fetch: baseFetch,
+    now: () => currentNow,
+  });
+  const authFetch = provider.createAuthAwareFetch(baseFetch);
+
+  // Prime cache with T1
+  const t1 = await provider.token("installation:8");
+  assert.equal(mintCount, 1);
+  assert.equal(provider.getLastGrantMetadata("installation:8")?.repositorySelection, "selected");
+
+  // Two concurrent Request POSTs with T1 both hit 401 -> must share ONE mint of T2 and preserve both JSON bodies!
+  const reqA = new Request("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${t1}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "{ viewerA }" }),
+  });
+  const reqB = new Request("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${t1}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "{ viewerB }" }),
+  });
+
+  const pA = authFetch(reqA);
+  const pB = authFetch(reqB);
+  await secondMintStarted;
+  finishSecondMint();
+  const [resA, resB] = await Promise.all([pA, pB]);
+  assert.equal(resA.status, 200);
+  assert.equal(resB.status, 200);
+  assert.equal(mintCount, 2); // Single shared mint, no thundering herd!
+  assert.deepEqual(receivedPostBodies.sort(), [
+    JSON.stringify({ query: "{ viewerA }" }),
+    JSON.stringify({ query: "{ viewerB }" }),
+  ]);
+
+  // Unreplayable ReadableStream body via init.body skips retry cleanly without throwing
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{}"));
+      controller.close();
+    },
+  });
+  const streamRes = await authFetch("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${t1}`, "Content-Type": "application/json" },
+    body: stream,
+    duplex: "half",
+  });
+  assert.equal(streamRes.status, 401);
+  assert.equal(mintCount, 2);
+
+  // getLastGrantMetadata returns undefined after token expiry
+  currentNow += 4_000_000;
+  assert.equal(provider.getLastGrantMetadata("installation:8"), undefined);
+});
+
+test("invalidateAll prevents an in-flight token exchange from repopulating cache and 403 secondary limit classifies as rate_limited", async () => {
+  let releaseExchange;
+  const exchangeStarted = new Promise((resolveStarted) => {
+    releaseExchange = resolveStarted;
+  });
+  let finishExchange;
+  const holdExchange = new Promise((resolveFinish) => {
+    finishExchange = resolveFinish;
+  });
+  let mode = "slow";
+
+  const provider = createGithubAppTokenProvider({
+    appId: "554433",
+    privateKey: rsaPrivatePem,
+    installationIds: [9],
+    fetch: async () => {
+      if (mode === "rate_limit_403") {
+        return new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit" }), {
+          status: 403,
+          headers: { "content-type": "application/json", "retry-after": "60" },
+        });
+      }
+      releaseExchange();
+      await holdExchange;
+      return new Response(
+        JSON.stringify({
+          token: "mock-raced-token-9-0123456789",
+          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  const pending = provider.token("installation:9");
+  await exchangeStarted;
+  provider.invalidateAll();
+  finishExchange();
+
+  await assert.rejects(
+    () => pending,
+    (err) => err instanceof GithubClientError && err.outcome.kind === "authentication_required",
+  );
+  assert.equal(provider.getLastGrantMetadata("installation:9"), undefined);
+
+  // 403 secondary rate limit body classifies as rate_limited rather than permission_denied
+  mode = "rate_limit_403";
+  await assert.rejects(
+    () => provider.token("installation:9"),
+    (err) => err instanceof GithubClientError && err.outcome.kind === "rate_limited",
+  );
+});

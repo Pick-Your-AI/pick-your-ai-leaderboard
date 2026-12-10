@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createVerify, generateKeyPairSync } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,7 @@ import {
   assertNoSecretLeak,
   buildSourceInventory,
   validateSourceInventory,
+  writeOutputNoFollow,
 } from "../build-source-inventory.mjs";
 import {
   CANARY_RECEIPT_SCHEMA_VERSION,
@@ -254,6 +256,82 @@ test("buildSourceInventory and validateSourceInventory hard-reject private repos
     () => assertNoDiscordBridgeReuse({ GITHUB_OAUTH_CLIENT_ID: bridgeOauthId }),
     (err) => err instanceof InventoryError && err.code === "forbidden_reused_bridge_oauth",
   );
+
+  // Missing visibility field is rejected fail-closed (require explicit visibility === "public")
+  await assert.rejects(
+    () =>
+      buildSourceInventory({
+        organization: "Pick-Your-AI",
+        allowRepos: ["Pick-Your-AI/ambiguous-repo"],
+        skipProjects: true,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify([
+              { id: 1055, full_name: "Pick-Your-AI/ambiguous-repo", private: false, default_branch: "main" },
+            ]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      }),
+    (err) => err instanceof InventoryError && err.code === "private_repository_rejected",
+  );
+
+  // Specifying allowProjects without an auth token fails closed instead of silently returning []
+  await assert.rejects(
+    () =>
+      buildSourceInventory({
+        organization: "Pick-Your-AI",
+        allowProjects: ["PVT_kwDO_PUBLIC_1"],
+        fetchImpl: mockFetch,
+      }),
+    (err) => err instanceof InventoryError && err.code === "token_required_for_projects",
+  );
+
+  // Pagination beyond safety cap throws pagination_limit_exceeded instead of silently truncating
+  await assert.rejects(
+    () =>
+      buildSourceInventory({
+        organization: "Pick-Your-AI",
+        skipProjects: true,
+        fetchImpl: async (url) => {
+          const page = Number(new URL(String(url)).searchParams.get("page") ?? "1");
+          return new Response(
+            JSON.stringify([
+              {
+                id: 5000 + page,
+                full_name: `Pick-Your-AI/repo-${page}`,
+                private: false,
+                visibility: "public",
+                default_branch: "main",
+              },
+            ]),
+            {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                link: `<https://api.github.com/orgs/Pick-Your-AI/repos?type=public&per_page=100&page=${page + 1}>; rel="next"`,
+              },
+            },
+          );
+        },
+      }),
+    (err) => err instanceof InventoryError && err.code === "pagination_limit_exceeded",
+  );
+
+  // writeOutputNoFollow refuses to overwrite a symlink target
+  const dir = await mkdtemp(join(tmpdir(), "inv-nofollow-"));
+  try {
+    const target = join(dir, "target.txt");
+    await writeFile(target, "original", "utf8");
+    const link = join(dir, "out.json");
+    await symlink(target, link);
+    await assert.rejects(
+      () => writeOutputNoFollow(link, "{}\n"),
+      (err) => err instanceof InventoryError && err.code === "unsafe_output_path",
+    );
+    assert.equal(await readFile(target, "utf8"), "original");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 function buildCanaryFixtureFetch({
@@ -437,12 +515,42 @@ test("executeSourceCanary produces a sanitized capability receipt proving REST, 
   assert.equal(receipt.repository.defaultBranch, "main");
   assert.equal(receipt.capabilities.restRepositoryRead, true);
   assert.equal(receipt.capabilities.restIssueEventsRead, true);
+  assert.equal(receipt.capabilities.restIssueEventsObserved, true);
   assert.equal(receipt.capabilities.restPullReviewsRead, true);
+  assert.equal(receipt.capabilities.restPullReviewsObserved, true);
   assert.equal(receipt.capabilities.graphqlRepositoryRead, true);
   assert.equal(receipt.capabilities.graphqlOrganizationProjectsRead, true);
   assert.equal(receipt.capabilities.zeroMutationPermissions, true);
   assert.equal(receipt.capabilities.selectedRepositoriesOnly, true);
   assert.equal(receipt.graphqlSummary.organizationProjectsCount, 5);
+
+  // Verify GraphQL omits organization.projectsV2 when organization_projects permission is absent
+  let seenGraphqlQueryWithoutProjects = "";
+  const noProjectsFixture = buildCanaryFixtureFetch({
+    permissions: { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
+  });
+  const receiptWithoutProjects = await executeSourceCanary({
+    appId: "991122",
+    privateKey: rsaPrivatePem,
+    installationId: 77,
+    repositoryId: 2001,
+    repositorySlug: "Pick-Your-AI/pick-your-ai-leaderboard",
+    issueNumber: 11,
+    issueId: 9011,
+    prNumber: 12,
+    prId: 9012,
+    runId: "canary-fixture-no-proj",
+    fetchImpl: async (url, init) => {
+      if (new URL(String(url)).pathname === "/graphql") {
+        seenGraphqlQueryWithoutProjects = String(init?.body ?? "");
+      }
+      return noProjectsFixture.fetchImpl(url, init);
+    },
+    now: () => Date.parse("2026-12-09T12:00:00.000Z"),
+  });
+  assert.ok(!seenGraphqlQueryWithoutProjects.includes("projectsV2"));
+  assert.equal(receiptWithoutProjects.capabilities.graphqlOrganizationProjectsRead, false);
+  assert.equal(receiptWithoutProjects.graphqlSummary.organizationProjectsCount, null);
 
   // Verify zero credentials or private keys leaked into the receipt
   const serialized = JSON.stringify(receipt);
@@ -490,6 +598,57 @@ test("executeSourceCanary and verifyReadOnlyPermissions fail closed on write/for
         permissions: { metadata: "read", issues: "read", pull_requests: "read" },
       }),
     (err) => err instanceof SourceCanaryWrapperError && err.code === "missing_required_read_permission",
+  );
+
+  // 3b. repositorySelection !== "selected" ("all" or "unknown") fails closed
+  for (const badSelection of ["all", "unknown"]) {
+    assert.throws(
+      () =>
+        verifyReadOnlyPermissions({
+          installationId: 77,
+          repositorySelection: badSelection,
+          permissions: { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
+        }),
+      (err) => err instanceof SourceCanaryWrapperError && err.code === "all_repositories_selection_forbidden",
+    );
+  }
+
+  // 3c. Cross-organization or dot-segment canary targets fail closed before network calls
+  await assert.rejects(
+    () =>
+      executeSourceCanary({
+        appId: "991122",
+        privateKey: rsaPrivatePem,
+        installationId: 77,
+        repositoryId: 2001,
+        repositorySlug: "Other-Org/some-repo",
+        issueNumber: 11,
+        issueId: 9011,
+        prNumber: 12,
+        prId: 9012,
+        fetchImpl: async () => {
+          throw new Error("Should not reach network");
+        },
+      }),
+    (err) => err instanceof SourceCanaryWrapperError && err.code === "organization_mismatch",
+  );
+  await assert.rejects(
+    () =>
+      executeSourceCanary({
+        appId: "991122",
+        privateKey: rsaPrivatePem,
+        installationId: 77,
+        repositoryId: 2001,
+        repositorySlug: "Pick-Your-AI/..",
+        issueNumber: 11,
+        issueId: 9011,
+        prNumber: 12,
+        prId: 9012,
+        fetchImpl: async () => {
+          throw new Error("Should not reach network");
+        },
+      }),
+    (err) => err instanceof SourceCanaryWrapperError && err.code === "invalid_canary_targets",
   );
 
   // 4. End-to-end canary fails closed if GitHub grants write permission
@@ -582,6 +741,8 @@ test("docs/GITHUB_APPS_SETUP.md documents non-reuse, exact OAuth callback, empty
     'scope=""',
     "DELETE https://api.github.com/applications/{client_id}/token",
     "204",
+    "HTTP 202",
+    "HTTP 303 See Other",
     "Only select repositories",
     "scripts/build-source-inventory.mjs",
     "scripts/run-source-canary.mjs",
