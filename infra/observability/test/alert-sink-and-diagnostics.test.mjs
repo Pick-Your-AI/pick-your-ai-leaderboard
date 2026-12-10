@@ -322,7 +322,8 @@ test("collectRedactedDiagnostics and loopback diagnostics server expose ingestio
   assert.ok(!JSON.stringify(metrics).includes("Pick-Your-AI/pick-your-ai-leaderboard"));
   assert.ok(!JSON.stringify(metrics).includes("bad_payload"));
 
-  // Unavailable repository_access degrades diagnostics even when queue & error rates are clean
+  // Unavailable repository_access degrades diagnostics even when queue & error rates are clean,
+  // whereas intentional terminal state 'excluded' remains benign (status === 'ok').
   await db.query(`DELETE FROM leaderboard_ingestion.inbox`);
   await db.query(`UPDATE leaderboard_ingestion.repository_access SET state = 'unavailable' WHERE repository_id = 2001`);
   const cleanTracker = new PublicErrorRateTracker({ windowMs: 300_000, now: () => nowMs });
@@ -336,6 +337,18 @@ test("collectRedactedDiagnostics and loopback diagnostics server expose ingestio
   });
   assert.equal(degradedSnap.status, "degraded");
   assert.equal(degradedSnap.repositories[0].accessState, "unavailable");
+
+  await db.query(`UPDATE leaderboard_ingestion.repository_access SET state = 'excluded' WHERE repository_id = 2001`);
+  const excludedSnap = await collectRedactedDiagnostics({
+    db,
+    monitor,
+    repositories: [{ id: 2001 }],
+    scopes: [defaultScope],
+    publicErrorTracker: cleanTracker,
+    now: () => nowMs,
+  });
+  assert.equal(excludedSnap.status, "ok");
+  assert.equal(excludedSnap.repositories[0].accessState, "excluded");
 
   // Unknown paths return 404, non-GET returns 405, and malformed target returns 400 without crashing
   assert.equal((await fetch(`${base}/unknown`)).status, 404);

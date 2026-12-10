@@ -126,7 +126,33 @@ export function validateCurrentAuthorityOverlay(raw) {
         fail("invalid_authority_overlay", "Invalid retirement binding identifier");
       }
     }
-    retiredRepositories.push({ repositoryId, operationId, policyId, authorizationId, operatorId });
+    let expectedGeneration = null;
+    if (entry.expectedGeneration !== undefined && entry.expectedGeneration !== null) {
+      expectedGeneration = Number(entry.expectedGeneration);
+      if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1) {
+        fail("invalid_authority_overlay", "Invalid retired repository expectedGeneration");
+      }
+    }
+    let sourceGeneration = null;
+    if (entry.sourceGeneration !== undefined && entry.sourceGeneration !== null) {
+      sourceGeneration = Number(entry.sourceGeneration);
+      if (
+        !Number.isSafeInteger(sourceGeneration) ||
+        sourceGeneration < 2 ||
+        (expectedGeneration !== null && sourceGeneration <= expectedGeneration)
+      ) {
+        fail("invalid_authority_overlay", "Invalid retired repository sourceGeneration");
+      }
+    }
+    retiredRepositories.push({
+      repositoryId,
+      operationId,
+      policyId,
+      authorizationId,
+      operatorId,
+      ...(expectedGeneration !== null ? { expectedGeneration } : {}),
+      ...(sourceGeneration !== null ? { sourceGeneration } : {}),
+    });
   }
   retiredRepositories.sort((a, b) => a.repositoryId - b.repositoryId);
   return {
@@ -441,6 +467,8 @@ export async function runRestoreDrill({
       lifecycleEvents.push("current_authority_precedence_applied");
     };
 
+    let observedInspection = null;
+
     const inspectRestoredState = async () => {
       const publicProjection = restoredControlsStore.publicSnapshot();
       const rawControls = restoredControlsStore.read();
@@ -477,29 +505,60 @@ export async function runRestoreDrill({
       }
 
       const pgState = typeof inspectPostgresState === "function" ? await inspectPostgresState() : { readersDenied };
+      const pgRetiredIds = Array.isArray(pgState?.retiredRepoIds)
+        ? pgState.retiredRepoIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0)
+        : null;
+      const missingPostgresRetirements =
+        pgRetiredIds === null ? null : sortedRetiredIds.filter((id) => !pgRetiredIds.includes(id));
+
       const verifiedSuppressedInControls = suppressedActorIds.every(
         (id) => rawControls.profiles?.[id]?.suppressed === true,
       );
+      const verifiedReversedInControls = reversedRequestIds.every(
+        (id) => !rawControls.requests?.[id] || rawControls.requests[id].status === "withdrawn",
+      );
 
-      return {
-        readersDeniedAtInspection: readersDenied,
+      observedInspection = {
         verifiedSuppressedInControls,
+        verifiedReversedInControls,
         leakedSuppressedActors,
         leakedSuppressedClaims,
         resurrectedRetiredCheckpoints,
         activeRetiredRepositories,
+        missingPostgresRetirements,
         postgresState: pgState,
       };
+
+      const inspected = {
+        readersDeniedAtInspection: readersDenied,
+        verifiedSuppressedInControls,
+        verifiedReversedInControls,
+        leakedSuppressedActors,
+        leakedSuppressedClaims,
+        resurrectedRetiredCheckpoints,
+        activeRetiredRepositories,
+        missingPostgresRetirements: missingPostgresRetirements ?? [],
+      };
+      if (authority.expectedPostgresState !== undefined) {
+        inspected.postgresState = pgState;
+      } else if (typeof pgState?.publicRepositoriesCount === "number") {
+        inspected.publicRepositoriesCount = pgState.publicRepositoriesCount;
+      }
+      return inspected;
     };
 
     const expectedPostRestoreState = {
       readersDeniedAtInspection: true,
       verifiedSuppressedInControls: true,
+      verifiedReversedInControls: true,
       leakedSuppressedActors: [],
       leakedSuppressedClaims: [],
       resurrectedRetiredCheckpoints: [],
       activeRetiredRepositories: [],
-      postgresState: authority.expectedPostgresState ?? { readersDenied: true },
+      missingPostgresRetirements: [],
+      ...(authority.expectedPostgresState !== undefined
+        ? { postgresState: authority.expectedPostgresState }
+        : { publicRepositoriesCount: 0 }),
     };
 
     const backupRestoreReceipt = await restoreBackup({
@@ -538,6 +597,45 @@ export async function runRestoreDrill({
 
     const totalRecoveryMs = Math.ceil(performance.now() - startedMs);
 
+    // Derive precedence verification and loss strictly from actual inspected evidence (null when unmeasured/empty).
+    const suppressionPrecedenceVerified =
+      suppressedActorIds.length > 0
+        ? Boolean(
+            observedInspection &&
+            observedInspection.verifiedSuppressedInControls &&
+            observedInspection.leakedSuppressedActors.length === 0 &&
+            observedInspection.leakedSuppressedClaims.length === 0,
+          )
+        : null;
+    const correctionPrecedenceVerified =
+      reversedRequestIds.length > 0
+        ? Boolean(
+            observedInspection &&
+            observedInspection.verifiedReversedInControls &&
+            observedInspection.leakedSuppressedClaims.length === 0,
+          )
+        : null;
+    const retirementAuthorityPrecedenceVerified =
+      finalRetiredIds.length > 0
+        ? observedInspection && observedInspection.missingPostgresRetirements !== null
+          ? observedInspection.resurrectedRetiredCheckpoints.length === 0 &&
+            observedInspection.activeRetiredRepositories.length === 0 &&
+            observedInspection.missingPostgresRetirements.length === 0
+          : null
+        : null;
+    const hasAuthorityCheck =
+      suppressedActorIds.length > 0 || reversedRequestIds.length > 0 || finalRetiredIds.length > 0;
+    const pgRetirementUnmeasured =
+      finalRetiredIds.length > 0 && (!observedInspection || observedInspection.missingPostgresRetirements === null);
+    const privacyAndRetirementLoss =
+      !hasAuthorityCheck || !observedInspection || pgRetirementUnmeasured
+        ? null
+        : observedInspection.leakedSuppressedActors.length +
+          observedInspection.leakedSuppressedClaims.length +
+          observedInspection.resurrectedRetiredCheckpoints.length +
+          observedInspection.activeRetiredRepositories.length +
+          (observedInspection.missingPostgresRetirements?.length ?? 0);
+
     return {
       schemaVersion: RESTORE_DRILL_EVIDENCE_SCHEMA,
       issue: "#103",
@@ -548,20 +646,21 @@ export async function runRestoreDrill({
       lifecycleEvents,
       readersStartedDenied: true,
       readersReleasedAfterReconciliation: reconciled,
-      suppressionPrecedenceVerified: true,
-      correctionPrecedenceVerified: true,
-      retirementAuthorityPrecedenceVerified: true,
+      suppressionPrecedenceVerified,
+      correctionPrecedenceVerified,
+      retirementAuthorityPrecedenceVerified,
       retiredRepositoryCount: finalRetiredIds.length,
       retiredRepositoryIds: finalRetiredIds,
       measurements: {
-        recoveryMilliseconds: totalRecoveryMs,
+        restorePhaseMilliseconds: totalRecoveryMs,
+        recoveryMilliseconds: reconciled ? totalRecoveryMs : null,
         rtoTargetMilliseconds: TARGET_RTO_MS,
-        withinRtoTarget: totalRecoveryMs <= TARGET_RTO_MS,
+        withinRtoTarget: reconciled ? totalRecoveryMs <= TARGET_RTO_MS : null,
         sourceGapMilliseconds: backupRestoreReceipt.sourceGapMilliseconds,
         rpoTargetMilliseconds: TARGET_RPO_MS,
         withinRpoTarget: backupRestoreReceipt.sourceGapMilliseconds <= TARGET_RPO_MS,
         restoredSnapshotLoss: backupRestoreReceipt.restoredSnapshotLoss,
-        privacyAndRetirementLoss: 0,
+        privacyAndRetirementLoss,
         sourceReconciliationRequired: !reconciled,
       },
       restoreReceipt: backupRestoreReceipt,
@@ -617,12 +716,15 @@ export function parseRestoreDrillCliArgs(argv) {
 /**
  * Builds valid PostgreSQL SQL (`state = 'unavailable'` per 003_collection.up.sql CHECK constraint)
  * to fence public readers and record post-backup repository retirements cleanly.
+ * Matches `RepositoryRetirementStore.retire` (`packages/ingestion/src/retirement.ts`) semantics:
+ * locks `repository_access` with `FOR UPDATE`, rejects conflicting retirement operations or
+ * regressed generations, and updates `checked_at = clock_timestamp()`.
  */
 export function buildPostgresDenyReadersSql() {
   return `DO $$ BEGIN
     IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
       UPDATE leaderboard_ingestion.repository_access
-         SET state = 'unavailable', generation = generation + 1
+         SET state = 'unavailable', generation = generation + 1, checked_at = clock_timestamp()
        WHERE state <> 'unavailable';
     END IF;
   END $$;`;
@@ -633,21 +735,78 @@ export function buildPostgresApplyRetirementSql(retired) {
   if (!Number.isSafeInteger(repoId) || repoId < 1) {
     fail("invalid_authority_overlay", "Invalid retired repositoryId");
   }
+  const expectedGen =
+    retired.expectedGeneration !== undefined && retired.expectedGeneration !== null
+      ? Number(retired.expectedGeneration)
+      : null;
+  const sourceGen =
+    retired.sourceGeneration !== undefined && retired.sourceGeneration !== null
+      ? Number(retired.sourceGeneration)
+      : null;
+  if (expectedGen !== null && (!Number.isSafeInteger(expectedGen) || expectedGen < 1)) {
+    fail("invalid_authority_overlay", "Invalid expectedGeneration");
+  }
+  if (sourceGen !== null && (!Number.isSafeInteger(sourceGen) || sourceGen <= (expectedGen ?? 0))) {
+    fail("invalid_authority_overlay", "Invalid sourceGeneration");
+  }
   const lit = (v) => `'${String(v).replace(/'/g, "''")}'`;
   return `DO $$
-  DECLARE cur_gen bigint;
+  DECLARE
+    cur_gen bigint;
+    exp_gen bigint;
+    new_gen bigint;
+    prior_row leaderboard_ingestion.repository_retirements%ROWTYPE;
+    prior_count integer;
   BEGIN
     IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
-      SELECT generation INTO cur_gen FROM leaderboard_ingestion.repository_access WHERE repository_id = ${repoId};
+      SELECT generation INTO cur_gen
+        FROM leaderboard_ingestion.repository_access
+       WHERE repository_id = ${repoId}
+         FOR UPDATE;
       IF FOUND THEN
+        IF to_regclass('leaderboard_ingestion.repository_retirements') IS NOT NULL THEN
+          SELECT count(*) INTO prior_count
+            FROM leaderboard_ingestion.repository_retirements
+           WHERE repository_id = ${repoId} OR operation_id = ${lit(retired.operationId)};
+          IF prior_count > 1 THEN
+            RAISE EXCEPTION 'retirement_operation_conflict';
+          ELSIF prior_count = 1 THEN
+            SELECT * INTO prior_row
+              FROM leaderboard_ingestion.repository_retirements
+             WHERE repository_id = ${repoId} OR operation_id = ${lit(retired.operationId)};
+            IF prior_row.operation_id <> ${lit(retired.operationId)}
+               OR prior_row.repository_id <> ${repoId}
+               OR prior_row.policy_version <> ${lit(retired.policyId)}
+               OR prior_row.authorization_receipt <> ${lit(retired.authorizationId)}
+               OR prior_row.operator_id <> ${lit(retired.operatorId)} THEN
+              RAISE EXCEPTION 'retirement_operation_conflict';
+            END IF;
+            UPDATE leaderboard_ingestion.repository_access
+               SET state = 'unavailable', checked_at = clock_timestamp()
+             WHERE repository_id = ${repoId} AND state <> 'unavailable';
+            RETURN;
+          END IF;
+        END IF;
+
+        ${
+          expectedGen !== null
+            ? `IF cur_gen > ${expectedGen} THEN
+          RAISE EXCEPTION 'retirement_generation_changed';
+        END IF;
+        exp_gen := ${expectedGen};
+        new_gen := GREATEST(cur_gen + 1, ${sourceGen !== null ? sourceGen : expectedGen + 1});`
+            : `exp_gen := cur_gen;
+        new_gen := cur_gen + 1;`
+        }
+
         UPDATE leaderboard_ingestion.repository_access
-           SET state = 'unavailable', generation = cur_gen + 1
+           SET state = 'unavailable', generation = new_gen, checked_at = clock_timestamp()
          WHERE repository_id = ${repoId};
+
         IF to_regclass('leaderboard_ingestion.repository_retirements') IS NOT NULL THEN
           INSERT INTO leaderboard_ingestion.repository_retirements
             (operation_id, repository_id, expected_generation, source_generation, policy_version, authorization_receipt, operator_id)
-          VALUES (${lit(retired.operationId)}, ${repoId}, cur_gen, cur_gen + 1, ${lit(retired.policyId)}, ${lit(retired.authorizationId)}, ${lit(retired.operatorId)})
-          ON CONFLICT (repository_id) DO NOTHING;
+          VALUES (${lit(retired.operationId)}, ${repoId}, exp_gen, new_gen, ${lit(retired.policyId)}, ${lit(retired.authorizationId)}, ${lit(retired.operatorId)});
         END IF;
       END IF;
     END IF;
@@ -669,10 +828,7 @@ async function main(argv = process.argv.slice(2)) {
     key,
     expectedDumpSha256: args.expectedDumpSha256,
     observedSourceCutoff: args.observedSourceCutoff,
-    currentAuthority: {
-      ...currentAuthority,
-      expectedPostgresState: { publicRepositoriesCount: 0 },
-    },
+    currentAuthority,
     assertEmptyPostgres: async () => {
       const count = await spawnPsql({
         pgEnv,
@@ -709,7 +865,21 @@ async function main(argv = process.argv.slice(2)) {
                   END`,
         ],
       });
-      return { publicRepositoriesCount: Number(publicCount) };
+      const retiredJson = await spawnPsql({
+        pgEnv,
+        args: [
+          "-At",
+          "-c",
+          `SELECT CASE WHEN to_regclass('leaderboard_ingestion.repository_retirements') IS NULL THEN '[]'
+                       ELSE (SELECT COALESCE(json_agg(repository_id ORDER BY repository_id), '[]'::json)::text
+                               FROM leaderboard_ingestion.repository_retirements)
+                  END`,
+        ],
+      });
+      return {
+        publicRepositoriesCount: Number(publicCount),
+        retiredRepoIds: JSON.parse(retiredJson || "[]").map(Number),
+      };
     },
   });
 

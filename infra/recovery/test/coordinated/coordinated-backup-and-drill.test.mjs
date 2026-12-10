@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ControlStore } from "../../../apps/controls/src/store.mjs";
-import { FileCheckpointStore } from "../../../packages/github/dist/index.js";
-import { runProductionMigrations } from "../../db/migrate-production.mjs";
+import { ControlStore } from "../../../../apps/controls/src/store.mjs";
+import { FileCheckpointStore } from "../../../../packages/github/dist/index.js";
+import { runProductionMigrations } from "../../../db/migrate-production.mjs";
 import {
   COORDINATED_BACKUP_RECEIPT_SCHEMA,
   CoordinatedBackupError,
@@ -17,15 +17,15 @@ import {
   loadBackupKeyFile,
   runCoordinatedBackup,
   uploadBackupHttp,
-} from "../run-coordinated-backup.mjs";
+} from "../../run-coordinated-backup.mjs";
 import {
   RESTORE_DRILL_EVIDENCE_SCHEMA,
   buildPostgresApplyRetirementSql,
   buildPostgresDenyReadersSql,
   runRestoreDrill,
-} from "../run-restore-drill.mjs";
+} from "../../run-restore-drill.mjs";
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const require = createRequire(join(REPO_ROOT, "packages/ingestion/package.json"));
 const { PGlite } = require("@electric-sql/pglite");
 
@@ -301,6 +301,29 @@ test("runCoordinatedBackup captures SQLite online backup + PG dump + real FileCh
     "apply_pg_retirements",
     "reconcile_sources",
   ]);
+
+  // 6. Un-reconciled restore drill with empty authority overlay reports null for unmeasured precedence & RTO
+  const unreconciledEvidence = await runRestoreDrill({
+    backupPath: backupReceipt.filePath,
+    key: loadedKey,
+    expectedDumpSha256: backupReceipt.bundleDumpSha256,
+    observedSourceCutoff: new Date(drillNowMs).toISOString(),
+    now: () => drillNowMs,
+    currentAuthority: {},
+    assertEmptyPostgres: async () => {},
+    denyPostgresReaders: async () => {},
+    restorePostgres: async () => {},
+    applyPostgresRetirements: async () => {},
+    inspectPostgresState: async () => ({ publicRepositoriesCount: 0, retiredRepoIds: [9999] }),
+  });
+  assert.equal(unreconciledEvidence.readersReleasedAfterReconciliation, false);
+  assert.equal(unreconciledEvidence.suppressionPrecedenceVerified, null);
+  assert.equal(unreconciledEvidence.correctionPrecedenceVerified, null);
+  assert.equal(unreconciledEvidence.retirementAuthorityPrecedenceVerified, true); // pre-backup 9999 verified in PG + FS
+  assert.equal(unreconciledEvidence.measurements.recoveryMilliseconds, null);
+  assert.equal(unreconciledEvidence.measurements.withinRtoTarget, null);
+  assert.equal(unreconciledEvidence.measurements.sourceReconciliationRequired, true);
+  assert.ok(unreconciledEvidence.measurements.restorePhaseMilliseconds >= 0);
 });
 
 test("restore-drill PostgreSQL SQL satisfies real repository_access & repository_retirements schema constraints and buildPgEnvFromValidatedUrl keeps credentials off argv", async (t) => {
@@ -347,7 +370,7 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
   assert.equal(Number(retiredRows.rows[0].source_generation), 4);
   assert.equal(retiredRows.rows[0].policy_version, "retention-policy-v1");
 
-  // Re-running retirement SQL for same repository is idempotent (ON CONFLICT DO NOTHING)
+  // Re-running retirement SQL for same repository with identical binding is idempotent
   await db.exec(
     buildPostgresApplyRetirementSql({
       repositoryId: 2002,
@@ -357,6 +380,55 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
       operatorId: "restore-drill-operator",
     }),
   );
+
+  // Conflicting operation ID on an already-retired repository fails closed (retirement_operation_conflict)
+  await assert.rejects(
+    () =>
+      db.exec(
+        buildPostgresApplyRetirementSql({
+          repositoryId: 2002,
+          operationId: "conflicting-operation-id",
+          policyId: "retention-policy-v1",
+          authorizationId: "owner-retirement-receipt",
+          operatorId: "restore-drill-operator",
+        }),
+      ),
+    /retirement_operation_conflict/,
+  );
+
+  // Stale expectedGeneration (< current repository_access.generation = 2) fails closed (retirement_generation_changed)
+  await assert.rejects(
+    () =>
+      db.exec(
+        buildPostgresApplyRetirementSql({
+          repositoryId: 2001,
+          operationId: "retire-2001-stale",
+          policyId: "retention-policy-v1",
+          authorizationId: "owner-retirement-receipt",
+          operatorId: "restore-drill-operator",
+          expectedGeneration: 1,
+        }),
+      ),
+    /retirement_generation_changed/,
+  );
+
+  // Authoritative expectedGeneration >= current generation advances generation cleanly without regressing
+  await db.exec(
+    buildPostgresApplyRetirementSql({
+      repositoryId: 2001,
+      operationId: "retire-2001-authoritative",
+      policyId: "retention-policy-v1",
+      authorizationId: "owner-retirement-receipt",
+      operatorId: "restore-drill-operator",
+      expectedGeneration: 5,
+      sourceGeneration: 6,
+    }),
+  );
+  const retired2001 = await db.query(
+    `SELECT expected_generation, source_generation FROM leaderboard_ingestion.repository_retirements WHERE repository_id = 2001`,
+  );
+  assert.equal(Number(retired2001.rows[0].expected_generation), 5);
+  assert.equal(Number(retired2001.rows[0].source_generation), 6);
 
   // Verify buildPgEnvFromValidatedUrl extracts credentials strictly to PG* env vars
   const pgEnv = buildPgEnvFromValidatedUrl({
@@ -390,8 +462,10 @@ test("coordinated backup systemd service, timer, and backup.env.example enforce 
   ]) {
     assert.ok(service.includes(directive), `leaderboard-backup.service missing ${directive}`);
   }
+  assert.ok(service.includes("LEADERBOARD_BACKUP_UPLOAD_TOKEN"));
   assert.ok(timer.includes("OnCalendar="));
   assert.ok(timer.includes("Unit=leaderboard-backup.service"));
   assert.ok(envExample.includes("sslmode=verify-full"));
   assert.ok(envExample.includes("/etc/leaderboard/backup/backup-key.bin"));
+  assert.ok(envExample.includes("LEADERBOARD_BACKUP_UPLOAD_TOKEN=REPLACE_FROM_SECRET_MANAGER"));
 });

@@ -277,9 +277,11 @@ export async function collectRedactedDiagnostics({
       };
 
   const recentEvents = monitor ? monitor.internal() : [];
-  // repository_access.state uses ('public', 'unavailable', 'excluded', 'onboarding') per 003_collection.up.sql
+  // repository_access.state uses ('public', 'unavailable', 'excluded', 'onboarding') per 003_collection.up.sql.
+  // 'excluded' is an intentional terminal state (matching source-health.mjs & reconciliation-progress.mjs),
+  // not an operational fault; only 'unavailable' or monitor collection errors degrade health.
   const hasErrorRepo = repositoryDiagnostics.some(
-    (r) => r.collectionState === "error" || r.accessState === "unavailable" || r.accessState === "excluded",
+    (r) => r.collectionState === "error" || r.accessState === "unavailable",
   );
   const hasErrorPublication = publicationDiagnostics.some((p) => p.state === "error");
   const hasStaleRepo = repositoryDiagnostics.some((r) => r.collectionState === "stale");

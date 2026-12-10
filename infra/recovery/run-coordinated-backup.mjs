@@ -755,12 +755,21 @@ export function parseBackupCliArgs(argv) {
 async function main(argv = process.argv.slice(2)) {
   const args = parseBackupCliArgs(argv);
   const key = loadBackupKeyFile(args.keyPath);
-  const uploadToken = process.env.LEADERBOARD_BACKUP_UPLOAD_TOKEN || "";
+  const uploadToken = (process.env.LEADERBOARD_BACKUP_UPLOAD_TOKEN || "").trim();
+  if (uploadToken && !args.uploadUrl) {
+    fail("orphan_upload_token", "LEADERBOARD_BACKUP_UPLOAD_TOKEN cannot be set without LEADERBOARD_BACKUP_UPLOAD_URL");
+  }
+  if (args.uploadUrl && !uploadToken) {
+    fail(
+      "missing_upload_token",
+      "LEADERBOARD_BACKUP_UPLOAD_TOKEN is required whenever LEADERBOARD_BACKUP_UPLOAD_URL is configured",
+    );
+  }
   const uploadBackup = args.uploadUrl
     ? ({ filePath, envelopeSha256 }) =>
         uploadBackupHttp({
           uploadUrl: args.uploadUrl,
-          authToken: uploadToken || undefined,
+          authToken: uploadToken,
           filePath,
           envelopeSha256,
         })

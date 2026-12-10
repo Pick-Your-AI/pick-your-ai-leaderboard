@@ -3,8 +3,9 @@
 #
 # Security isolation:
 #   - Runs separately from User=leaderboard so /etc/leaderboard/backup/backup-key.bin (0600 root:root)
-#     and /etc/leaderboard/backup/backup.env (0600 root:root) remain strictly inaccessible to the
-#     network-facing Node.js 24 production service.
+#     and /etc/leaderboard/backup/backup.env (0600 root:root, holding BACKUP_DATABASE_URL,
+#     LEADERBOARD_BACKUP_UPLOAD_URL, and LEADERBOARD_BACKUP_UPLOAD_TOKEN) remain strictly
+#     inaccessible to the network-facing Node.js 24 production service.
 #   - Uses SQLite's online backup API (node:sqlite backup()), never raw file copy.
 
 [Unit]
