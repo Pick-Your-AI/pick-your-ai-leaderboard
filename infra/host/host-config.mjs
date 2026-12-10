@@ -672,16 +672,31 @@ export function loadHostRuntimeSettings({
     seenEndpoints.add(key);
   }
 
+  const environment = (env.LEADERBOARD_ENVIRONMENT || "production").trim();
+  if (!/^[a-z0-9_-]{1,32}$/.test(environment)) {
+    fail("invalid_environment", "LEADERBOARD_ENVIRONMENT must match [a-z0-9_-]{1,32}");
+  }
+
   // Optional approved HTTP alert webhook destination (validated strictly to HTTPS when present)
   let alertWebhookUrl = null;
   let alertWebhookToken = null;
-  if (env.LEADERBOARD_ALERT_WEBHOOK_URL && env.LEADERBOARD_ALERT_WEBHOOK_URL.trim() !== "") {
+  const hasAlertUrl = Boolean(env.LEADERBOARD_ALERT_WEBHOOK_URL && env.LEADERBOARD_ALERT_WEBHOOK_URL.trim() !== "");
+  const hasAlertToken = Boolean(
+    env.LEADERBOARD_ALERT_WEBHOOK_TOKEN && env.LEADERBOARD_ALERT_WEBHOOK_TOKEN.trim() !== "",
+  );
+  if (hasAlertToken && !hasAlertUrl) {
+    fail(
+      "orphan_alert_token",
+      "LEADERBOARD_ALERT_WEBHOOK_TOKEN cannot be configured without LEADERBOARD_ALERT_WEBHOOK_URL",
+    );
+  }
+  if (hasAlertUrl) {
     try {
       alertWebhookUrl = validateAlertEndpointUrl(env.LEADERBOARD_ALERT_WEBHOOK_URL.trim());
     } catch {
       fail("invalid_alert_endpoint", "LEADERBOARD_ALERT_WEBHOOK_URL must be a valid non-placeholder HTTPS URL");
     }
-    if (env.LEADERBOARD_ALERT_WEBHOOK_TOKEN && env.LEADERBOARD_ALERT_WEBHOOK_TOKEN.trim() !== "") {
+    if (hasAlertToken) {
       alertWebhookToken = assertSecretString(
         env.LEADERBOARD_ALERT_WEBHOOK_TOKEN,
         16,
@@ -752,6 +767,7 @@ export function loadHostRuntimeSettings({
   );
 
   return Object.freeze({
+    environment,
     hostConfig,
     database,
     pgPoolMax,

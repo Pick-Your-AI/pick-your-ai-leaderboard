@@ -52,6 +52,7 @@ STATE_ROOT="${ROOT_PREFIX}/var/lib/leaderboard"
 CONTROLS_DIR="${STATE_ROOT}/controls"
 CHECKPOINTS_DIR="${STATE_ROOT}/checkpoints"
 AUTHORITY_DIR="${STATE_ROOT}/checkpoint-authority"
+BACKUPS_DIR="${STATE_ROOT}/backups"
 
 die() {
   echo "ERROR: $*" >&2
@@ -85,7 +86,7 @@ ensure_service_account
 python3 - \
   "$CHECK_ONLY" "$SKIP_CHOWN" "$SERVICE_USER" "$SERVICE_GROUP" \
   "$OPT_ROOT" "$OPT_RELEASES" "$ETC_ROOT" "$ETC_TLS" "$ETC_BACKUP" \
-  "$STATE_ROOT" "$CONTROLS_DIR" "$CHECKPOINTS_DIR" "$AUTHORITY_DIR" <<'PYEOF'
+  "$STATE_ROOT" "$CONTROLS_DIR" "$CHECKPOINTS_DIR" "$AUTHORITY_DIR" "$BACKUPS_DIR" <<'PYEOF'
 import errno
 import fnmatch
 import grp
@@ -109,6 +110,7 @@ import sys
     controls_dir,
     checkpoints_dir,
     authority_dir,
+    backups_dir,
 ) = sys.argv[1:]
 
 check_only = check_only_raw == "1"
@@ -307,6 +309,7 @@ ensure_dir(state_root, 0o750, "root", service_group)
 ensure_dir(controls_dir, 0o700, service_user, service_group)
 ensure_dir(checkpoints_dir, 0o700, service_user, service_group)
 ensure_dir(authority_dir, 0o700, service_user, service_group)
+ensure_dir(backups_dir, 0o700, "root", "root")
 
 # 4. Invariant verification and file hardening
 verify_disjoint()
@@ -321,6 +324,7 @@ harden_optional_file(etc_root, "nginx-origin-secret.conf", 0o600, "root", "root"
 harden_optional_file(etc_tls, "origin-cert.pem", 0o644, "root", "root")
 harden_optional_file(etc_tls, "origin-key.pem", 0o600, "root", "root")
 harden_optional_file(etc_backup, "backup-key.bin", 0o600, "root", "root")
+harden_optional_file(etc_backup, "backup.env", 0o600, "root", "root")
 
 if check_only:
     print("OK: backend VM directory layout, ownership, and permissions verified.")

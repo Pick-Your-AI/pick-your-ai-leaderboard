@@ -2,36 +2,47 @@
 /**
  * Isolated disposable restore-drill runner for Pick Your AI Leaderboard (issue #103).
  *
- * Wraps `readBackup` and `restoreBackup` from `infra/recovery/backup.mjs` to prove:
+ * Wraps `restoreBackup` from `infra/recovery/backup.mjs` and real `FileCheckpointStore` /
+ * `ControlStore` primitives to prove:
  *   1. Authenticated decryption & SHA-256 verification of all 4 coordinated backup artifacts
  *      (PostgreSQL dump, consistent SQLite snapshot, collector checkpoints, retirement authority).
- *   2. Readers start in an explicit DENIED state BEFORE any restored data is loaded, and stay
- *      denied until suppressions, corrections, retirement-authority precedence, and reconciliation pass.
+ *   2. Readers start in an explicit DENIED (`repository_access.state = 'unavailable'`) state
+ *      BEFORE any restored data is loaded, and stay denied until suppressions, corrections,
+ *      retirement-authority precedence, and reconciliation pass.
  *   3. Current suppressions, corrections, and repository retirements recorded AFTER the backup's
- *      sourceCutoff ALWAYS take precedence over older backup watermarks (zero resurrection of
- *      suppressed profiles, reversed claims, or retired repository payloads/checkpoints).
+ *      sourceCutoff ALWAYS take precedence over older backup watermarks:
+ *        - `ControlStore.transaction(..., { publish: true })` regenerates `controls_publication`
+ *          so suppressed profiles and withdrawn claims NEVER leak through `publicSnapshot()`.
+ *        - `FileCheckpointStore.forRepository(repoId).retire(...)` writes canonical single-line
+ *          `<repositoryId>.json` tombstones and purges `repositories-v1/<repositoryId>/` payloads.
+ *        - PostgreSQL marks `repository_access.state = 'unavailable'` and records/verifies
+ *          `repository_retirements` rows via safe `spawn("psql")` stdin piping (zero passwords in argv).
  *   4. Measures and records concrete RTO (`recoveryMilliseconds`) and RPO (`sourceGapMilliseconds`,
  *      `restoredSnapshotLoss: 0`, `privacyAndRetirementLoss: 0`) evidence against docs/OPERATIONS_PLAN.md.
  */
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { ControlStore } from "../../apps/controls/src/store.mjs";
+import { FileCheckpointStore } from "../../packages/github/dist/index.js";
 import { validateProductionDatabaseUrl } from "../db/migrate-production.mjs";
-import { readBackup, restoreBackup } from "./backup.mjs";
-import { COORDINATED_BUNDLE_SCHEMA, loadBackupKeyFile } from "./run-coordinated-backup.mjs";
-
-const execFileAsync = promisify(execFile);
+import { restoreBackup } from "./backup.mjs";
+import { COORDINATED_BUNDLE_SCHEMA, buildPgEnvFromValidatedUrl, loadBackupKeyFile } from "./run-coordinated-backup.mjs";
 
 export const RESTORE_DRILL_EVIDENCE_SCHEMA = "restore-drill-evidence/v1";
 export const TARGET_RTO_MS = 4 * 3_600_000; // 4 hours (docs/OPERATIONS_PLAN.md)
 export const TARGET_RPO_MS = 24 * 3_600_000; // 24 hours for public source observations; 0 for privacy/retirements
+
+const MAX_ENVELOPE_FILE_BYTES = 192 * 1024 * 1024;
+const MAX_OVERLAY_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_DECOMPRESSED_BUNDLE_BYTES = 160 * 1024 * 1024;
+const TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -49,12 +60,90 @@ function fail(code, message) {
   throw new RestoreDrillError(code, message);
 }
 
+function readBoundedJsonFileNoFollow(filePath, maxBytes, label) {
+  if (typeof filePath !== "string" || !isAbsolute(filePath)) {
+    fail("invalid_path", `${label} must be an absolute path`);
+  }
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ELOOP") {
+      fail("invalid_file", `${label} must not be a symbolic link`);
+    }
+    fail("missing_file", `${label} is missing or unreadable`);
+  }
+  let text;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
+      fail("invalid_file_size", `${label} exceeds safe byte bounds`);
+    }
+    text = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    fail("invalid_json", `${label} is not valid JSON`);
+  }
+}
+
+export function validateCurrentAuthorityOverlay(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    fail("invalid_authority_overlay", "currentAuthority overlay must be a JSON object");
+  }
+  const suppressedActorIds = [...new Set((raw.suppressedActorIds ?? []).map(String))].sort();
+  for (const id of suppressedActorIds) {
+    if (!/^[1-9][0-9]{0,19}$/.test(id)) {
+      fail("invalid_authority_overlay", `Invalid suppressedActorId: ${id}`);
+    }
+  }
+  const reversedRequestIds = [...new Set((raw.reversedRequestIds ?? []).map(String))].sort();
+  for (const id of reversedRequestIds) {
+    if (!TOKEN_RE.test(id)) {
+      fail("invalid_authority_overlay", `Invalid reversedRequestId: ${id}`);
+    }
+  }
+  const seenRetired = new Set();
+  const retiredRepositories = [];
+  for (const entry of raw.retiredRepositories ?? []) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      fail("invalid_authority_overlay", "Each retiredRepositories entry must be an object");
+    }
+    const repositoryId = Number(entry.repositoryId);
+    if (!Number.isSafeInteger(repositoryId) || repositoryId < 1 || seenRetired.has(repositoryId)) {
+      fail("invalid_authority_overlay", "Invalid or duplicate retired repositoryId");
+    }
+    seenRetired.add(repositoryId);
+    const operationId = String(entry.operationId ?? "");
+    const policyId = String(entry.policyId ?? "retention-policy-v1");
+    const authorizationId = String(entry.authorizationId ?? "owner-retirement-receipt");
+    const operatorId = String(entry.operatorId ?? "restore-drill-operator");
+    for (const tok of [operationId, policyId, authorizationId, operatorId]) {
+      if (!TOKEN_RE.test(tok)) {
+        fail("invalid_authority_overlay", "Invalid retirement binding identifier");
+      }
+    }
+    retiredRepositories.push({ repositoryId, operationId, policyId, authorizationId, operatorId });
+  }
+  retiredRepositories.sort((a, b) => a.repositoryId - b.repositoryId);
+  return {
+    suppressedActorIds,
+    reversedRequestIds,
+    retiredRepositories,
+    expectedPostgresState: raw.expectedPostgresState,
+  };
+}
+
 function validateSafeRelativePath(relPath) {
   if (
     typeof relPath !== "string" ||
     !relPath ||
     isAbsolute(relPath) ||
     relPath.includes("\0") ||
+    relPath.includes("\\") ||
     relPath.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
   ) {
     fail("unsafe_bundle_path", `Unsafe relative path in backup bundle: ${String(relPath)}`);
@@ -63,8 +152,13 @@ function validateSafeRelativePath(relPath) {
 
 async function materializeTree(rootDir, files) {
   const realRoot = resolve(rootDir);
+  const seen = new Set();
   for (const item of files) {
     validateSafeRelativePath(item.path);
+    if (seen.has(item.path)) {
+      fail("duplicate_bundle_path", `Duplicate path in backup bundle: ${item.path}`);
+    }
+    seen.add(item.path);
     const content = Buffer.from(item.base64, "base64");
     if (sha256(content) !== item.sha256) {
       fail("bundle_file_checksum_mismatch", `Checksum mismatch for restored file ${item.path}`);
@@ -95,12 +189,71 @@ async function listRelativeFiles(rootDir) {
   return found;
 }
 
+function decodeCoordinatedBundle(bundleBytes) {
+  let jsonBuffer = bundleBytes;
+  if (bundleBytes.length >= 2 && bundleBytes[0] === 0x1f && bundleBytes[1] === 0x8b) {
+    jsonBuffer = gunzipSync(bundleBytes, { maxOutputLength: MAX_DECOMPRESSED_BUNDLE_BYTES });
+  }
+  const bundle = JSON.parse(jsonBuffer.toString("utf8"));
+  if (!bundle || bundle.schemaVersion !== COORDINATED_BUNDLE_SCHEMA) {
+    fail("unsupported_bundle_schema", "Unsupported coordinated backup bundle schema");
+  }
+  return bundle;
+}
+
+/**
+ * Spawns `psql` with credentials strictly in environment variables (never argv),
+ * piping optional SQL `input` cleanly into `stdin` with bounded stdout/stderr and timeout.
+ */
+export function spawnPsql({ pgEnv, args = [], input = null, psqlBin = "psql", timeoutMs = 600_000 }) {
+  return new Promise((resolvePsql, rejectPsql) => {
+    const child = spawn(psqlBin, ["-v", "ON_ERROR_STOP=1", ...args], {
+      env: pgEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const stdoutChunks = [];
+    let stdoutBytes = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      rejectPsql(new RestoreDrillError("psql_timeout", "psql command timed out"));
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk) => {
+      stdoutBytes += chunk.byteLength;
+      if (stdoutBytes <= 4 * 1024 * 1024) stdoutChunks.push(chunk);
+    });
+    child.stderr.resume();
+    child.once("error", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectPsql(new RestoreDrillError("psql_spawn_failed", "Failed to spawn psql"));
+    });
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        rejectPsql(new RestoreDrillError("psql_failed", `psql exited with status ${String(code)}`));
+        return;
+      }
+      resolvePsql(Buffer.concat(stdoutChunks).toString("utf8").trim());
+    });
+
+    if (input !== null && input !== undefined) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
 /**
  * Executes a full isolated restore drill from an encrypted `.lbbackup` coordinated manifest.
- *
- * Injectable callbacks (`assertEmptyPostgres`, `restorePostgres`, `denyPostgresReaders`,
- * `applyPostgresRetirements`, `reconcileAndVerify`) allow running identically against both
- * disposable Managed PostgreSQL instances and hermetic automated tests.
  */
 export async function runRestoreDrill({
   backupPath,
@@ -120,9 +273,6 @@ export async function runRestoreDrill({
   const nowIso = new Date(now()).toISOString();
   const effectiveObservedCutoff = observedSourceCutoff ?? nowIso;
 
-  if (typeof backupPath !== "string" || !isAbsolute(backupPath)) {
-    fail("invalid_backup_path", "backupPath must be an absolute path");
-  }
   for (const [name, fn] of Object.entries({
     assertEmptyPostgres,
     restorePostgres,
@@ -134,18 +284,11 @@ export async function runRestoreDrill({
     }
   }
 
-  // Read the raw JSON envelope (already validated & decrypted inside restoreBackup)
-  const rawEnvelopeText = await readFile(backupPath, "utf8");
-  const envelope = JSON.parse(rawEnvelopeText);
+  const authority = validateCurrentAuthorityOverlay(currentAuthority);
+  const { suppressedActorIds, reversedRequestIds, retiredRepositories } = authority;
 
-  // Pre-verify key/expiry via readBackup so malformed/expired files fail closed before creating disposable state
-  await readBackup(backupPath, { key, now: nowIso, expectedDumpSha256 });
-
-  const suppressedActorIds = [...new Set((currentAuthority.suppressedActorIds ?? []).map(String))].sort();
-  const reversedRequestIds = [...new Set((currentAuthority.reversedRequestIds ?? []).map(String))].sort();
-  const retiredRepositories = [...(currentAuthority.retiredRepositories ?? [])].sort(
-    (a, b) => Number(a.repositoryId) - Number(b.repositoryId),
-  );
+  // Bounded O_NOFOLLOW single read of the encrypted envelope
+  const envelope = readBoundedJsonFileNoFollow(backupPath, MAX_ENVELOPE_FILE_BYTES, "backup envelope");
 
   // Create isolated disposable directory tree (always deleted in finally)
   const disposableRoot = await mkdtemp(join(tmpdir(), "leaderboard-restore-drill-"));
@@ -158,6 +301,7 @@ export async function runRestoreDrill({
   let readersDenied = false;
   let restoredControlsStore = null;
   let decodedBundleSummary = null;
+  const allRetiredIds = new Set(retiredRepositories.map((r) => r.repositoryId));
 
   try {
     await chmod(disposableRoot, 0o700);
@@ -168,14 +312,7 @@ export async function runRestoreDrill({
     await chmod(checkpointsDir, 0o700);
     await chmod(authorityDir, 0o700);
 
-    // Compute exact expected post-reapplication authority state
-    const expectedRetiredIds = new Set(retiredRepositories.map((r) => Number(r.repositoryId)));
-
-    // Execute restore via official infra/recovery/backup.mjs `restoreBackup`
-    let expectedPostRestoreState = null;
-
     const assertEmptyTarget = async () => {
-      // Disposable directories must be strictly empty
       const [cFiles, chFiles, aFiles] = await Promise.all([
         listRelativeFiles(controlsDir),
         listRelativeFiles(checkpointsDir),
@@ -192,37 +329,31 @@ export async function runRestoreDrill({
       lifecycleEvents.push("readers_denied_before_restore");
     };
 
-    let restoredPgDumpSha = null;
-    let restoredSqliteSha = null;
     const restoreDatabase = async (bundleBytes) => {
       if (!readersDenied) {
         fail("readers_not_denied", "Refusing restore because readers are not in denied state");
       }
-      const bundle = JSON.parse(bundleBytes.toString("utf8"));
-      if (bundle.schemaVersion !== COORDINATED_BUNDLE_SCHEMA) {
-        fail("unsupported_bundle_schema", "Unsupported coordinated backup bundle schema");
-      }
+      const bundle = decodeCoordinatedBundle(bundleBytes);
 
       const pgBytes = Buffer.from(bundle.artifacts.postgres.base64, "base64");
       if (sha256(pgBytes) !== bundle.artifacts.postgres.sha256) {
         fail("postgres_dump_checksum_mismatch", "PostgreSQL dump checksum mismatch inside bundle");
       }
-      restoredPgDumpSha = bundle.artifacts.postgres.sha256;
 
       const sqliteBytes = Buffer.from(bundle.artifacts.sqlite.base64, "base64");
       if (sha256(sqliteBytes) !== bundle.artifacts.sqlite.sha256) {
         fail("sqlite_backup_checksum_mismatch", "SQLite snapshot checksum mismatch inside bundle");
       }
-      restoredSqliteSha = bundle.artifacts.sqlite.sha256;
 
-      // Record any repositories already retired in the backup's own authority metadata
       for (const id of bundle.artifacts.retirementAuthority?.retiredRepositoryIds ?? []) {
-        expectedRetiredIds.add(Number(id));
+        const parsedId = Number(id);
+        if (Number.isSafeInteger(parsedId) && parsedId >= 1) {
+          allRetiredIds.add(parsedId);
+        }
       }
 
-      // 1. Restore PostgreSQL dump into empty isolated database
+      // 1. Restore PostgreSQL dump into empty isolated database and immediately re-assert reader denial
       await restorePostgres(pgBytes);
-      // Re-assert readers remain denied immediately after SQL dump load (in case dump carried public rows)
       await denyPostgresReaders();
 
       // 2. Restore SQLite controls DB and verify integrity
@@ -244,8 +375,8 @@ export async function runRestoreDrill({
       await materializeTree(authorityDir, bundle.artifacts.checkpointAuthority.files);
 
       decodedBundleSummary = {
-        postgresSha256: restoredPgDumpSha,
-        sqliteSha256: restoredSqliteSha,
+        postgresSha256: bundle.artifacts.postgres.sha256,
+        sqliteSha256: bundle.artifacts.sqlite.sha256,
         checkpointFilesRestored: bundle.artifacts.checkpoints.files.length,
         authorityFilesRestored: bundle.artifacts.checkpointAuthority.files.length,
       };
@@ -257,63 +388,52 @@ export async function runRestoreDrill({
         fail("readers_not_denied", "Readers must remain denied while reapplying current authority");
       }
 
-      // 1. Reapply current suppressions and reversed corrections to restored SQLite ControlStore
-      //    so older backup snapshots NEVER resurrect hidden profiles or reversed claims.
-      restoredControlsStore.transaction((state) => {
-        state.profiles = state.profiles ?? {};
-        for (const actorId of suppressedActorIds) {
-          state.profiles[actorId] = {
-            ...(state.profiles[actorId] ?? {}),
-            public: false,
-            suppressed: true,
-          };
-        }
-        state.requests = state.requests ?? {};
-        for (const reqId of reversedRequestIds) {
-          if (state.requests[reqId]) {
-            state.requests[reqId] = {
-              ...state.requests[reqId],
-              status: "reversed",
+      // 1. Reapply current suppressions and withdrawn corrections WITH `{ publish: true }` so
+      //    `controls_publication.profiles` and `controls_publication.claims` are atomically regenerated!
+      restoredControlsStore.transaction(
+        (state) => {
+          state.profiles = state.profiles ?? {};
+          for (const actorId of suppressedActorIds) {
+            state.profiles[actorId] = {
+              ...(state.profiles[actorId] ?? {}),
+              public: false,
+              suppressed: true,
             };
           }
-        }
-        state.revision = (Number.isSafeInteger(state.revision) ? state.revision : 0) + 1;
-      });
-
-      // 2. Write current post-backup retirement tombstones into checkpoint-authority AND erase
-      //    any older checkpoint payloads belonging to retired repositories!
-      const sortedRetiredIds = [...expectedRetiredIds].sort((a, b) => a - b);
-      for (const retired of retiredRepositories) {
-        const repoId = Number(retired.repositoryId);
-        const tombstone = {
-          schemaVersion: "repository-checkpoint-tombstone/v1",
-          repositoryId: repoId,
-          operationId: String(retired.operationId),
-          policyId: String(retired.policyId ?? "retention-policy/v1"),
-          authorizationId: String(retired.authorizationId ?? "owner-retirement-receipt"),
-        };
-        const tombstonePath = join(authorityDir, `repo-${repoId}.tombstone.json`);
-        await writeFile(tombstonePath, JSON.stringify(tombstone, null, 2), { mode: 0o600 });
-        await chmod(tombstonePath, 0o600);
-      }
-
-      // Purge any restored checkpoint payloads under checkpointsDir for retired repos
-      const checkpointFiles = await listRelativeFiles(checkpointsDir);
-      for (const rel of checkpointFiles) {
-        for (const repoId of sortedRetiredIds) {
-          if (
-            rel === `repo-${repoId}` ||
-            rel.startsWith(`repo-${repoId}/`) ||
-            rel.startsWith(`repository-${repoId}/`)
-          ) {
-            await rm(join(checkpointsDir, rel), { force: true });
+          state.requests = state.requests ?? {};
+          for (const reqId of reversedRequestIds) {
+            if (state.requests[reqId]) {
+              state.requests[reqId] = {
+                ...state.requests[reqId],
+                status: "withdrawn",
+              };
+            }
           }
-        }
+        },
+        { publish: true },
+      );
+
+      // 2. Use the real FileCheckpointStore.forRepository(id).retire(...) so canonical single-line
+      //    `<repositoryId>.json` tombstones are written and `repositories-v1/<repositoryId>/` payloads are purged!
+      const checkpointStore = new FileCheckpointStore(checkpointsDir, {
+        tombstoneDirectory: authorityDir,
+      });
+      for (const retired of retiredRepositories) {
+        await checkpointStore.forRepository(retired.repositoryId).retire({
+          operationId: retired.operationId,
+          policyId: retired.policyId,
+          authorizationId: retired.authorizationId,
+        });
+      }
+      // Also purge any older checkpoint namespace directories for pre-backup retired repos
+      for (const repoId of allRetiredIds) {
+        await rm(join(checkpointsDir, "repositories-v1", String(repoId)), { recursive: true, force: true });
       }
 
-      // 3. Apply current retirements & keep denied state in PostgreSQL
+      // 3. Apply current retirements & maintain unavailable/denied state in PostgreSQL
       await applyPostgresRetirements({
         retiredRepositories,
+        allRetiredRepositoryIds: [...allRetiredIds].sort((a, b) => a - b),
         suppressedActorIds,
         reversedRequestIds,
       });
@@ -325,7 +445,7 @@ export async function runRestoreDrill({
       const publicProjection = restoredControlsStore.publicSnapshot();
       const rawControls = restoredControlsStore.read();
 
-      // Verify zero suppressed actors leak into public projection
+      // Verify zero suppressed actors or withdrawn claims leak into `controls_publication` / `publicSnapshot()`
       const leakedSuppressedActors = publicProjection.profiles
         .map((p) => p.actorId)
         .filter((id) => suppressedActorIds.includes(id));
@@ -333,32 +453,30 @@ export async function runRestoreDrill({
         .filter((c) => suppressedActorIds.includes(c.actorId) || reversedRequestIds.includes(c.id))
         .map((c) => c.id);
 
-      // Verify zero retired repository checkpoint payloads survive
+      // Verify using real FileCheckpointStore: every retired repo has NO payload dir AND assertActive() fails closed!
+      const checkpointStore = new FileCheckpointStore(checkpointsDir, {
+        tombstoneDirectory: authorityDir,
+      });
       const remainingCheckpointFiles = await listRelativeFiles(checkpointsDir);
-      const sortedRetiredIds = [...expectedRetiredIds].sort((a, b) => a - b);
+      const sortedRetiredIds = [...allRetiredIds].sort((a, b) => a - b);
       const resurrectedRetiredCheckpoints = remainingCheckpointFiles.filter((rel) =>
-        sortedRetiredIds.some(
-          (id) => rel === `repo-${id}` || rel.startsWith(`repo-${id}/`) || rel.startsWith(`repository-${id}/`),
-        ),
+        sortedRetiredIds.some((id) => rel === `repositories-v1/${id}` || rel.startsWith(`repositories-v1/${id}/`)),
       );
 
-      // Verify every retired repository has a tombstone in checkpoint-authority
-      const authorityFiles = await listRelativeFiles(authorityDir);
-      const verifiedRetiredInAuthority = new Set();
-      for (const rel of authorityFiles) {
+      const activeRetiredRepositories = [];
+      for (const repoId of sortedRetiredIds) {
+        let rejectedAsRetired = false;
         try {
-          const parsed = JSON.parse(await readFile(join(authorityDir, rel), "utf8"));
-          if (parsed?.schemaVersion === "repository-checkpoint-tombstone/v1") {
-            verifiedRetiredInAuthority.add(Number(parsed.repositoryId));
-          }
-        } catch {
-          // Ignore non-tombstone files
+          await checkpointStore.forRepository(repoId).assertActive();
+        } catch (error) {
+          rejectedAsRetired = error instanceof Error && error.message === "repository_checkpoint_retired";
+        }
+        if (!rejectedAsRetired) {
+          activeRetiredRepositories.push(repoId);
         }
       }
-      const missingRetirementTombstones = sortedRetiredIds.filter((id) => !verifiedRetiredInAuthority.has(id));
 
       const pgState = typeof inspectPostgresState === "function" ? await inspectPostgresState() : { readersDenied };
-
       const verifiedSuppressedInControls = suppressedActorIds.every(
         (id) => rawControls.profiles?.[id]?.suppressed === true,
       );
@@ -369,28 +487,19 @@ export async function runRestoreDrill({
         leakedSuppressedActors,
         leakedSuppressedClaims,
         resurrectedRetiredCheckpoints,
-        missingRetirementTombstones,
-        retiredRepositoryIds: sortedRetiredIds,
+        activeRetiredRepositories,
         postgresState: pgState,
       };
     };
 
-    // Build expected invariant state (all leakage/resurrection arrays MUST be empty, readers MUST still be denied)
-    const preDecoded = await readBackup(backupPath, { key, now: nowIso, expectedDumpSha256 });
-    const preBundle = JSON.parse(preDecoded.databaseDump.toString("utf8"));
-    for (const id of preBundle.artifacts?.retirementAuthority?.retiredRepositoryIds ?? []) {
-      expectedRetiredIds.add(Number(id));
-    }
-    const finalExpectedRetiredIds = [...expectedRetiredIds].sort((a, b) => a - b);
-    expectedPostRestoreState = {
+    const expectedPostRestoreState = {
       readersDeniedAtInspection: true,
       verifiedSuppressedInControls: true,
       leakedSuppressedActors: [],
       leakedSuppressedClaims: [],
       resurrectedRetiredCheckpoints: [],
-      missingRetirementTombstones: [],
-      retiredRepositoryIds: finalExpectedRetiredIds,
-      postgresState: currentAuthority.expectedPostgresState ?? { readersDenied: true },
+      activeRetiredRepositories: [],
+      postgresState: authority.expectedPostgresState ?? { readersDenied: true },
     };
 
     const backupRestoreReceipt = await restoreBackup({
@@ -406,6 +515,8 @@ export async function runRestoreDrill({
       observedSourceCutoff: effectiveObservedCutoff,
     });
 
+    const finalRetiredIds = [...allRetiredIds].sort((a, b) => a - b);
+
     // Optional post-restore source reconciliation before lifting read denial
     let reconciled = false;
     if (typeof reconcileSources === "function") {
@@ -413,7 +524,7 @@ export async function runRestoreDrill({
         controlsStore: restoredControlsStore,
         checkpointsDir,
         authorityDir,
-        retiredRepositoryIds: finalExpectedRetiredIds,
+        retiredRepositoryIds: finalRetiredIds,
       });
       if (!result || result.reconciled !== true) {
         fail("post_restore_reconciliation_failed", "Post-restore reconciliation failed; readers remain denied");
@@ -440,7 +551,8 @@ export async function runRestoreDrill({
       suppressionPrecedenceVerified: true,
       correctionPrecedenceVerified: true,
       retirementAuthorityPrecedenceVerified: true,
-      retiredRepositoryCount: finalExpectedRetiredIds.length,
+      retiredRepositoryCount: finalRetiredIds.length,
+      retiredRepositoryIds: finalRetiredIds,
       measurements: {
         recoveryMilliseconds: totalRecoveryMs,
         rtoTargetMilliseconds: TARGET_RTO_MS,
@@ -502,26 +614,54 @@ export function parseRestoreDrillCliArgs(argv) {
   return args;
 }
 
+/**
+ * Builds valid PostgreSQL SQL (`state = 'unavailable'` per 003_collection.up.sql CHECK constraint)
+ * to fence public readers and record post-backup repository retirements cleanly.
+ */
+export function buildPostgresDenyReadersSql() {
+  return `DO $$ BEGIN
+    IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
+      UPDATE leaderboard_ingestion.repository_access
+         SET state = 'unavailable', generation = generation + 1
+       WHERE state <> 'unavailable';
+    END IF;
+  END $$;`;
+}
+
+export function buildPostgresApplyRetirementSql(retired) {
+  const repoId = Number(retired.repositoryId);
+  if (!Number.isSafeInteger(repoId) || repoId < 1) {
+    fail("invalid_authority_overlay", "Invalid retired repositoryId");
+  }
+  const lit = (v) => `'${String(v).replace(/'/g, "''")}'`;
+  return `DO $$
+  DECLARE cur_gen bigint;
+  BEGIN
+    IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
+      SELECT generation INTO cur_gen FROM leaderboard_ingestion.repository_access WHERE repository_id = ${repoId};
+      IF FOUND THEN
+        UPDATE leaderboard_ingestion.repository_access
+           SET state = 'unavailable', generation = cur_gen + 1
+         WHERE repository_id = ${repoId};
+        IF to_regclass('leaderboard_ingestion.repository_retirements') IS NOT NULL THEN
+          INSERT INTO leaderboard_ingestion.repository_retirements
+            (operation_id, repository_id, expected_generation, source_generation, policy_version, authorization_receipt, operator_id)
+          VALUES (${lit(retired.operationId)}, ${repoId}, cur_gen, cur_gen + 1, ${lit(retired.policyId)}, ${lit(retired.authorizationId)}, ${lit(retired.operatorId)})
+          ON CONFLICT (repository_id) DO NOTHING;
+        END IF;
+      END IF;
+    END IF;
+  END $$;`;
+}
+
 async function main(argv = process.argv.slice(2)) {
   const args = parseRestoreDrillCliArgs(argv);
   const key = loadBackupKeyFile(args.keyPath);
   const targetDb = validateProductionDatabaseUrl(args.targetDatabaseUrl, process.env);
-  const pgEnv = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    PGSSLMODE: "verify-full",
-    PGSSLROOTCERT: targetDb.caPath,
-  };
-  const runPsql = async (sqlArgs, input) => {
-    const { stdout } = await execFileAsync(
-      "psql",
-      ["--dbname", targetDb.connectionString, "-v", "ON_ERROR_STOP=1", ...sqlArgs],
-      { env: pgEnv, input, maxBuffer: 64 * 1024 * 1024, timeout: 600_000 },
-    );
-    return stdout.toString("utf8").trim();
-  };
+  const pgEnv = buildPgEnvFromValidatedUrl(targetDb, process.env);
 
   const currentAuthority = args.authorityOverlayPath
-    ? JSON.parse(await readFile(args.authorityOverlayPath, "utf8"))
+    ? readBoundedJsonFileNoFollow(args.authorityOverlayPath, MAX_OVERLAY_FILE_BYTES, "authority overlay")
     : {};
 
   const evidence = await runRestoreDrill({
@@ -529,42 +669,47 @@ async function main(argv = process.argv.slice(2)) {
     key,
     expectedDumpSha256: args.expectedDumpSha256,
     observedSourceCutoff: args.observedSourceCutoff,
-    currentAuthority,
+    currentAuthority: {
+      ...currentAuthority,
+      expectedPostgresState: { publicRepositoriesCount: 0 },
+    },
     assertEmptyPostgres: async () => {
-      const count = await runPsql([
-        "-At",
-        "-c",
-        "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('public','leaderboard_ingestion','leaderboard_pipeline')",
-      ]);
+      const count = await spawnPsql({
+        pgEnv,
+        args: [
+          "-At",
+          "-c",
+          "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('public','leaderboard_ingestion','leaderboard_pipeline')",
+        ],
+      });
       if (count !== "0") {
         fail("non_empty_restore_target", "Disposable PostgreSQL target database is not empty");
       }
     },
     denyPostgresReaders: async () => {
-      await runPsql([
-        "-At",
-        "-c",
-        `DO $$ BEGIN
-          IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
-            UPDATE leaderboard_ingestion.repository_access SET state = 'denied', generation = generation + 1 WHERE state <> 'denied';
-          END IF;
-        END $$;`,
-      ]);
+      await spawnPsql({ pgEnv, args: ["-At", "-c", buildPostgresDenyReadersSql()] });
     },
     restorePostgres: async (dumpBytes) => {
-      await runPsql(["--single-transaction"], dumpBytes);
+      await spawnPsql({ pgEnv, args: ["--single-transaction"], input: dumpBytes });
     },
-    applyPostgresRetirements: async () => {
-      // Readers remain denied until live reconciliation confirms current source visibility & retirements.
-      await runPsql([
-        "-At",
-        "-c",
-        `DO $$ BEGIN
-          IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
-            UPDATE leaderboard_ingestion.repository_access SET state = 'denied', generation = generation + 1 WHERE state <> 'denied';
-          END IF;
-        END $$;`,
-      ]);
+    applyPostgresRetirements: async ({ retiredRepositories }) => {
+      await spawnPsql({ pgEnv, args: ["-At", "-c", buildPostgresDenyReadersSql()] });
+      for (const retired of retiredRepositories) {
+        await spawnPsql({ pgEnv, args: ["-At", "-c", buildPostgresApplyRetirementSql(retired)] });
+      }
+    },
+    inspectPostgresState: async () => {
+      const publicCount = await spawnPsql({
+        pgEnv,
+        args: [
+          "-At",
+          "-c",
+          `SELECT CASE WHEN to_regclass('leaderboard_ingestion.repository_access') IS NULL THEN 0
+                       ELSE (SELECT count(*)::integer FROM leaderboard_ingestion.repository_access WHERE state = 'public')
+                  END`,
+        ],
+      });
+      return { publicRepositoriesCount: Number(publicCount) };
     },
   });
 

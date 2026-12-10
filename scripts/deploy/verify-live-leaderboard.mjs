@@ -16,6 +16,7 @@
  *      48 KiB origin behavior in the output evidence receipt).
  */
 import { realpathSync } from "node:fs";
+import { isIP } from "node:net";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import { assertNoSecretLeak, writeOutputNoFollow } from "../build-source-inventory.mjs";
@@ -31,7 +32,17 @@ const DEFAULT_SPA_ROUTES = Object.freeze([
   "/methodology",
   "/corrections",
 ]);
-const DEFAULT_URL_PROBE_SIZES = Object.freeze([2048, 8192, 16384, 28672, 31744, 32768, 40960, 49152]);
+// Probes span baseline operations (2 KiB), Cloudflare's ~32 KB URI ceiling (31744/32768),
+// and the maximal valid `/api/v1/boards` scope width (40 KiB, proving the 48 KiB origin limit).
+const DEFAULT_URL_PROBE_SIZES = Object.freeze([2048, 8192, 16384, 28672, 31744, 32768, 36864, 40960]);
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_PROJECT_COUNT = 100;
+const MAX_PROJECT_CHARS = 128;
+const MAX_PROJECT_BYTES = MAX_PROJECT_CHARS * 3;
+const MAX_IDENTIFIER_CHARS = 200;
+const MAX_IDENTIFIER_BYTES = MAX_IDENTIFIER_CHARS * 3;
+const PLACEHOLDER_SECRET_RE = /\b(?:CHANGE_ME|REPLACE_ME|REDACTED|PLACEHOLDER|TODO|EXAMPLE)\b/i;
+const HEADER_CONTROL_CHAR_RE = /[\r\n\u0000-\u001f\u007f]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 const USER_AGENT = "pickyour-leaderboard-readback/1.0 (+https://github.com/Pick-Your-AI/pick-your-ai-leaderboard)";
 
@@ -168,99 +179,164 @@ export function probeTlsEndpoint(baseUrl, timeoutMs = 10_000) {
   if (parsed.protocol !== "https:") {
     return Promise.resolve({ skipped: true, reason: "non_https_local_test_origin" });
   }
-  const host = parsed.hostname;
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
   const port = parsed.port ? Number(parsed.port) : 443;
+  const connectOptions = {
+    host,
+    port,
+    minVersion: "TLSv1.2",
+    rejectUnauthorized: true,
+    ...(isIP(host) === 0 ? { servername: host } : {}),
+  };
   return new Promise((resolveProbe, rejectProbe) => {
-    const socket = tls.connect(
-      {
-        host,
-        port,
-        servername: host,
-        minVersion: "TLSv1.2",
-        rejectUnauthorized: true,
-      },
-      () => {
-        const protocol = socket.getProtocol();
-        const cert = socket.getPeerCertificate();
-        const authorized = socket.authorized;
-        socket.end();
-        if (!authorized) {
-          rejectProbe(new Error("TLS peer certificate not authorized"));
-          return;
-        }
-        resolveProbe({
-          skipped: false,
-          authorized: true,
-          protocol,
-          validFrom: cert?.valid_from ?? null,
-          validTo: cert?.valid_to ?? null,
-        });
-      },
-    );
+    let settled = false;
+    const finishResolve = (value) => {
+      if (settled) return;
+      settled = true;
+      resolveProbe(value);
+    };
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      rejectProbe(err);
+    };
+    const socket = tls.connect(connectOptions, () => {
+      socket.setTimeout(0);
+      const protocol = socket.getProtocol();
+      const cert = socket.getPeerCertificate();
+      const authorized = socket.authorized;
+      socket.end();
+      if (!authorized) {
+        finishReject(new Error("TLS peer certificate not authorized"));
+        return;
+      }
+      finishResolve({
+        skipped: false,
+        authorized: true,
+        protocol,
+        validFrom: cert?.valid_from ?? null,
+        validTo: cert?.valid_to ?? null,
+      });
+    });
     socket.setTimeout(timeoutMs, () => {
       socket.destroy();
-      rejectProbe(new Error("TLS probe timed out"));
+      finishReject(new Error("TLS probe timed out"));
     });
     socket.once("error", (err) => {
       socket.destroy();
-      rejectProbe(err);
+      finishReject(err);
+    });
+    socket.once("close", () => {
+      finishReject(new Error("TLS socket closed before handshake completed"));
     });
   });
 }
 
+function encodeProbeProjectId(index, targetBytes) {
+  let bytes = Math.max(7, Math.min(MAX_PROJECT_BYTES, Math.floor(targetBytes)));
+  // A 128-char ID with weights {1, 3} cannot produce exact 383 bytes (max odd is 127*3 = 381).
+  if (bytes === MAX_PROJECT_BYTES - 1) bytes = MAX_PROJECT_BYTES - 2;
+  let len = Math.min(MAX_PROJECT_CHARS, bytes);
+  if ((bytes - len) % 2 !== 0) len -= 1;
+  const triples = (bytes - len) / 2;
+  const padLen = len - 7;
+  const prefixTriples = Math.max(0, triples - padLen);
+  const padTriples = triples - prefixTriples;
+  const padAscii = padLen - padTriples;
+  const bits = index.toString(2).padStart(7, "0");
+  let prefix = "";
+  for (let bit = 0; bit < 7; bit += 1) {
+    if (bit < prefixTriples) {
+      prefix += bits[bit] === "0" ? "%3D" : "%3A";
+    } else {
+      prefix += bits[bit] === "0" ? "p" : "q";
+    }
+  }
+  return `${prefix}${"%3D".repeat(padTriples)}${"a".repeat(padAscii)}`;
+}
+
+function encodeProbeIdentifier(targetBytes) {
+  let bytes = Math.max(1, Math.min(MAX_IDENTIFIER_BYTES, Math.floor(targetBytes)));
+  if (bytes === MAX_IDENTIFIER_BYTES - 1) bytes = MAX_IDENTIFIER_BYTES - 2;
+  let len = Math.min(MAX_IDENTIFIER_CHARS, bytes);
+  if ((bytes - len) % 2 !== 0) len -= 1;
+  const triples = (bytes - len) / 2;
+  return `${"%3A".repeat(triples)}${"a".repeat(len - triples)}`;
+}
+
 /**
- * Builds a valid `/api/v1/boards?metric=<metric>&project=...` query path of exact UTF-8 byte length
- * using bounded valid project tokens (`<= 100` `project` params, each `<= 200` chars).
+ * Builds a valid `/api/v1/boards?metric=<metric>&context=current&project=...` query path
+ * matching `apps/service` and `packages/contracts` (`params.getAll("project").length === 1`,
+ * comma-separated `<= 100` distinct `<= 128`-char IDs matching `/^[A-Za-z0-9_=.:-]{1,128}$/`).
+ * Beyond ~38.7 KiB, appends valid canonical `/api/v1/boards` scope identifier fields up to ~41.2 KiB.
  */
 export function buildUrlLengthProbePath(metric, targetBytes) {
   const basePath = `/api/v1/boards?metric=${encodeURIComponent(metric)}`;
-  if (targetBytes <= Buffer.byteLength(basePath, "utf8")) {
+  const baseBytes = Buffer.byteLength(basePath, "utf8");
+  if (targetBytes <= baseBytes + 25) {
     return basePath;
   }
-  const parts = [basePath];
-  let currentBytes = Buffer.byteLength(basePath, "utf8");
-  let idx = 0;
-  // Use at most 100 project parameters (publicScopeProjectLimit); each token up to 200 chars.
-  while (currentBytes < targetBytes && idx < 100) {
-    const prefix = `&project=PVT_probe_${String(idx).padStart(3, "0")}_`;
-    const remaining = targetBytes - currentBytes;
-    if (remaining <= prefix.length) {
-      // Pad the previous parameter if possible, else stop near target
-      if (parts.length > 1) {
-        parts[parts.length - 1] += "a".repeat(remaining);
-        currentBytes += remaining;
+  const projectHead = "&context=current&project=";
+  let currentBytes = baseBytes + Buffer.byteLength(projectHead, "utf8");
+  const projectBudget = Math.max(7, targetBytes - currentBytes);
+  const maxProjectPayload = MAX_PROJECT_COUNT * MAX_PROJECT_BYTES + (MAX_PROJECT_COUNT - 1) * 3;
+  const desiredProjectPayload = Math.min(projectBudget, maxProjectPayload);
+  const count = Math.min(
+    MAX_PROJECT_COUNT,
+    Math.max(1, Math.ceil((desiredProjectPayload + 3) / (MAX_PROJECT_BYTES + 3))),
+  );
+  const sepBytes = (count - 1) * 3;
+  let remainingIdBytes = Math.max(count * 7, desiredProjectPayload - sepBytes);
+  const projectTokens = [];
+  for (let i = 0; i < count; i += 1) {
+    const slotsLeft = count - i;
+    const minForRest = (slotsLeft - 1) * 7;
+    const desired = Math.min(MAX_PROJECT_BYTES, Math.max(7, Math.ceil(remainingIdBytes / slotsLeft)));
+    const bounded = Math.min(desired, remainingIdBytes - minForRest);
+    const token = encodeProbeProjectId(i, bounded);
+    projectTokens.push(token);
+    remainingIdBytes -= Buffer.byteLength(token, "utf8");
+  }
+  let path = `${basePath}${projectHead}${projectTokens.join("%2C")}`;
+  currentBytes = Buffer.byteLength(path, "utf8");
+
+  for (const field of ["organization", "repository", "workstream", "compare"]) {
+    const remain = targetBytes - currentBytes;
+    const prefix = `&${field}=`;
+    if (remain <= prefix.length) break;
+    const value = encodeProbeIdentifier(remain - prefix.length);
+    path += `${prefix}${value}`;
+    currentBytes = Buffer.byteLength(path, "utf8");
+  }
+  return path;
+}
+
+async function readBoundedText(response, maxBytes = MAX_RESPONSE_BYTES) {
+  if (!response?.body || typeof response.body.getReader !== "function") {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      fail("response_too_large", `Response exceeded ${maxBytes} bytes`);
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        fail("response_too_large", `Response exceeded ${maxBytes} bytes`);
       }
-      break;
+      chunks.push(Buffer.from(value));
     }
-    const maxTokenBody = 200 - `PVT_probe_${String(idx).padStart(3, "0")}_`.length;
-    const fillLen = Math.min(maxTokenBody, remaining - prefix.length);
-    const segment = `${prefix}${"p".repeat(Math.max(1, fillLen))}`;
-    parts.push(segment);
-    currentBytes += Buffer.byteLength(segment, "utf8");
-    idx += 1;
+    return Buffer.concat(chunks, totalBytes).toString("utf8");
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
-  // If > ~20.8 KB is requested (beyond 100 unencoded 200-char ASCII project tokens), use percent-encoded
-  // characters (`%2F` = 3 bytes per 1 decoded char) inside the 100 project tokens so the request target
-  // reaches up to 48 KiB cleanly while staying within 100 project params!
-  if (currentBytes < targetBytes) {
-    const encodedParts = [basePath];
-    let encodedBytes = Buffer.byteLength(basePath, "utf8");
-    for (let i = 0; i < 100 && encodedBytes < targetBytes; i += 1) {
-      const idPrefix = `PVT_${String(i).padStart(3, "0")}_`;
-      const paramHead = `&project=${idPrefix}`;
-      const remain = targetBytes - encodedBytes;
-      if (remain <= paramHead.length) break;
-      const maxChars = 200 - idPrefix.length;
-      const rawNeed = remain - paramHead.length;
-      const triples = Math.min(maxChars, Math.floor(rawNeed / 3));
-      const leftover = Math.min(maxChars - triples, rawNeed - triples * 3);
-      const seg = `${paramHead}${"%3A".repeat(triples)}${"x".repeat(Math.max(0, leftover))}`;
-      encodedParts.push(seg);
-      encodedBytes += Buffer.byteLength(seg, "utf8");
-    }
-    return encodedParts.join("");
-  }
-  return parts.join("");
 }
 
 async function readSseSample(response, { maxWaitMs = 5_000, maxBytes = 65_536 } = {}) {
@@ -273,11 +349,17 @@ async function readSseSample(response, { maxWaitMs = 5_000, maxBytes = 65_536 } 
   try {
     while (Date.now() < deadline && totalBytes < maxBytes) {
       const remainingMs = Math.max(50, deadline - Date.now());
-      const readPromise = reader.read();
-      const timeoutPromise = new Promise((resolveTimeout) => {
-        setTimeout(() => resolveTimeout({ timedOut: true }), remainingMs);
-      });
-      const result = await Promise.race([readPromise, timeoutPromise]);
+      let timer = null;
+      let result;
+      try {
+        const readPromise = reader.read();
+        const timeoutPromise = new Promise((resolveTimeout) => {
+          timer = setTimeout(() => resolveTimeout({ timedOut: true }), remainingMs);
+        });
+        result = await Promise.race([readPromise, timeoutPromise]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
       if (result.timedOut || result.done) break;
       totalBytes += result.value.byteLength;
       collected += decoder.decode(result.value, { stream: true });
@@ -288,9 +370,38 @@ async function readSseSample(response, { maxWaitMs = 5_000, maxBytes = 65_536 } 
     }
     return collected;
   } finally {
-    void reader.cancel().catch(() => undefined);
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
+}
+
+function getSetCookieHeaders(headers) {
+  if (typeof headers.getSetCookie === "function") {
+    return headers.getSetCookie();
+  }
+  const single = headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
+function hasValidLoginCookie(headers) {
+  const cookies = getSetCookieHeaders(headers);
+  const loginHeader = cookies.find((raw) => raw.trim().startsWith("__Host-controls_login="));
+  if (!loginHeader) return false;
+  const parts = loginHeader
+    .split(";")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const [nameVal, ...attrs] = parts;
+  const value = nameVal.slice("__Host-controls_login=".length);
+  if (!value) return false;
+  const lowered = new Set(attrs.map((a) => a.toLowerCase()));
+  return (
+    lowered.has("httponly") &&
+    lowered.has("secure") &&
+    lowered.has("samesite=lax") &&
+    lowered.has("path=/") &&
+    !attrs.some((a) => /^domain=/i.test(a))
+  );
 }
 
 /**
@@ -318,6 +429,16 @@ export async function verifyLiveLeaderboard({
   }
   if ((cfAccessClientId && !cfAccessClientSecret) || (!cfAccessClientId && cfAccessClientSecret)) {
     fail("invalid_access_headers", "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be provided together");
+  }
+  if (cfAccessClientId || cfAccessClientSecret) {
+    for (const [label, value] of [
+      ["CF_ACCESS_CLIENT_ID", cfAccessClientId],
+      ["CF_ACCESS_CLIENT_SECRET", cfAccessClientSecret],
+    ]) {
+      if (typeof value !== "string" || HEADER_CONTROL_CHAR_RE.test(value) || PLACEHOLDER_SECRET_RE.test(value)) {
+        fail("invalid_access_headers", `${label} contains control characters or a placeholder value`);
+      }
+    }
   }
 
   const expectedCallback = expectedOauthCallback ?? `${origin}/controls/auth/callback`;
@@ -349,7 +470,7 @@ export async function verifyLiveLeaderboard({
       },
     });
 
-  // 1. HTTPS/TLS check
+  // 1. HTTPS/TLS check (never fabricate a passing TLS check when verification is disabled on https://)
   let tlsSummary = { skipped: true };
   if (isHttps && verifyTls) {
     try {
@@ -359,8 +480,12 @@ export async function verifyLiveLeaderboard({
       tlsSummary = { skipped: false, authorized: false };
       record("https_tls", false, { reason: "tls_handshake_failed" });
     }
+  } else if (isHttps && !verifyTls) {
+    tlsSummary = { skipped: true, authorized: false, reason: "tls_verification_disabled" };
+    record("https_tls", false, { skipped: true, reason: "tls_verification_disabled" });
   } else {
-    record("https_tls", allowLocalHttp || !verifyTls, { skipped: true });
+    tlsSummary = { skipped: true, reason: "non_https_local_test_origin" };
+    record("https_tls", allowLocalHttp, { skipped: true, reason: "non_https_local_test_origin" });
   }
 
   // 2. version.json
@@ -368,7 +493,8 @@ export async function verifyLiveLeaderboard({
   try {
     const vRes = await doFetch("/version.json");
     const vCache = vRes.headers.get("cache-control") ?? "";
-    const vText = await vRes.text();
+    const vCt = (vRes.headers.get("content-type") ?? "").toLowerCase();
+    const vText = await readBoundedText(vRes);
     versionMeta = vRes.status === 200 ? JSON.parse(vText) : null;
     const validShape =
       versionMeta &&
@@ -380,12 +506,16 @@ export async function verifyLiveLeaderboard({
       typeof versionMeta.controlsEnabled === "boolean" &&
       typeof versionMeta.indexingAllowed === "boolean";
     const shaMatches = expectedSha === null || versionMeta?.commit === expectedSha;
-    record("version_json", vRes.status === 200 && validShape && shaMatches && /no-cache/i.test(vCache), {
-      status: vRes.status,
-      commit: versionMeta?.commit ?? null,
-      indexingAllowed: versionMeta?.indexingAllowed ?? null,
-      controlsEnabled: versionMeta?.controlsEnabled ?? null,
-    });
+    record(
+      "version_json",
+      vRes.status === 200 && vCt.includes("application/json") && validShape && shaMatches && /no-cache/i.test(vCache),
+      {
+        status: vRes.status,
+        commit: versionMeta?.commit ?? null,
+        indexingAllowed: versionMeta?.indexingAllowed ?? null,
+        controlsEnabled: versionMeta?.controlsEnabled ?? null,
+      },
+    );
   } catch {
     record("version_json", false, { reason: "request_or_parse_failed" });
   }
@@ -393,7 +523,7 @@ export async function verifyLiveLeaderboard({
   // 3. Root `/` security headers + embedded meta CSP + robots parity
   try {
     const rootRes = await doFetch("/");
-    const html = await rootRes.text();
+    const html = await readBoundedText(rootRes);
     const hdr = rootRes.headers;
     const cspHeader = (hdr.get("content-security-policy") ?? "").trim();
     const nosniff = (hdr.get("x-content-type-options") ?? "").trim().toLowerCase() === "nosniff";
@@ -402,7 +532,7 @@ export async function verifyLiveLeaderboard({
     const corp = (hdr.get("cross-origin-resource-policy") ?? "").trim().toLowerCase() === "same-origin";
     const noPoweredBy = hdr.get("x-powered-by") === null;
     const hstsHeader = (hdr.get("strict-transport-security") ?? "").trim();
-    const hstsMatch = /^max-age=(\d+)/i.exec(hstsHeader);
+    const hstsMatch = /(?:^|;\s*)max-age=(\d+)/i.exec(hstsHeader);
     const hstsOk = !isHttps || (hstsMatch !== null && Number(hstsMatch[1]) >= 31_536_000);
     const cacheNoCache = /no-cache/i.test(hdr.get("cache-control") ?? "");
     const headersOk =
@@ -436,7 +566,7 @@ export async function verifyLiveLeaderboard({
   for (const route of spaRoutes) {
     try {
       const res = await doFetch(route);
-      const body = await res.text();
+      const body = await readBoundedText(res);
       const ct = (res.headers.get("content-type") ?? "").toLowerCase();
       const cc = res.headers.get("cache-control") ?? "";
       const ok = res.status === 200 && ct.includes("text/html") && body.includes('id="root"') && /no-cache/i.test(cc);
@@ -455,10 +585,12 @@ export async function verifyLiveLeaderboard({
   let chosenMetric = metric;
   try {
     const res = await doFetch("/api/v1/health");
-    const text = await res.text();
+    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    const text = await readBoundedText(res);
     const data = res.status === 200 ? JSON.parse(text) : null;
     const ok =
       res.status === 200 &&
+      ct.includes("application/json") &&
       !text.includes('id="root"') &&
       data &&
       typeof data.status === "string" &&
@@ -470,26 +602,33 @@ export async function verifyLiveLeaderboard({
 
   try {
     const res = await doFetch("/api/v1/metrics");
-    const text = await res.text();
+    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    const text = await readBoundedText(res);
     const data = res.status === 200 ? JSON.parse(text) : null;
     const list = Array.isArray(data?.metrics) ? data.metrics : Array.isArray(data) ? data : null;
     if (list && list.length > 0 && typeof list[0]?.id === "string" && !list.some((m) => m.id === chosenMetric)) {
       chosenMetric = list[0].id;
     }
-    record("api_v1_metrics", res.status === 200 && Array.isArray(list) && list.length > 0, {
-      status: res.status,
-      metricCount: list?.length ?? 0,
-    });
+    record(
+      "api_v1_metrics",
+      res.status === 200 && ct.includes("application/json") && Array.isArray(list) && list.length > 0,
+      {
+        status: res.status,
+        metricCount: list?.length ?? 0,
+      },
+    );
   } catch {
     record("api_v1_metrics", false, { reason: "request_or_parse_failed" });
   }
 
   try {
     const res = await doFetch(`/api/v1/boards?metric=${encodeURIComponent(chosenMetric)}`);
-    const text = await res.text();
+    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    const text = await readBoundedText(res);
     const data = res.status === 200 ? JSON.parse(text) : null;
     const ok =
       res.status === 200 &&
+      ct.includes("application/json") &&
       !text.includes('id="root"') &&
       data &&
       typeof data.metric?.id === "string" &&
@@ -505,30 +644,47 @@ export async function verifyLiveLeaderboard({
 
   try {
     const res = await doFetch("/api/v1/contributors");
-    const text = await res.text();
+    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    const text = await readBoundedText(res);
     const data = res.status === 200 ? JSON.parse(text) : null;
     const items = Array.isArray(data?.contributors) ? data.contributors : Array.isArray(data?.rows) ? data.rows : null;
-    record("api_v1_contributors", res.status === 200 && !text.includes('id="root"') && Array.isArray(items), {
-      status: res.status,
-      count: items?.length ?? null,
-    });
+    record(
+      "api_v1_contributors",
+      res.status === 200 && ct.includes("application/json") && !text.includes('id="root"') && Array.isArray(items),
+      {
+        status: res.status,
+        count: items?.length ?? null,
+      },
+    );
   } catch {
     record("api_v1_contributors", false, { reason: "request_or_parse_failed" });
   }
 
   try {
     const res = await doFetch(`/api/v1/exports?metric=${encodeURIComponent(chosenMetric)}&format=json`);
-    const text = await res.text();
+    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    const cc = (res.headers.get("cache-control") ?? "").toLowerCase();
+    const text = await readBoundedText(res);
     const nosniff = (res.headers.get("x-content-type-options") ?? "").trim().toLowerCase() === "nosniff";
     let parsedOk = false;
     if (res.status === 200) {
       JSON.parse(text);
       parsedOk = true;
     }
-    record("api_v1_exports", res.status === 200 && parsedOk && nosniff && !text.includes('id="root"'), {
-      status: res.status,
-      nosniff,
-    });
+    record(
+      "api_v1_exports",
+      res.status === 200 &&
+        ct.includes("application/json") &&
+        cc.includes("no-store") &&
+        parsedOk &&
+        nosniff &&
+        !text.includes('id="root"'),
+      {
+        status: res.status,
+        nosniff,
+        cacheControl: cc,
+      },
+    );
   } catch {
     record("api_v1_exports", false, { reason: "request_or_parse_failed" });
   }
@@ -540,17 +696,28 @@ export async function verifyLiveLeaderboard({
     });
     const ct = (res.headers.get("content-type") ?? "").toLowerCase();
     const cc = (res.headers.get("cache-control") ?? "").toLowerCase();
-    const sample = res.status === 200 ? await readSseSample(res) : "";
+    const accelBuffering = (res.headers.get("x-accel-buffering") ?? "").trim().toLowerCase();
+    let sample = "";
+    if (res.status === 200) {
+      sample = await readSseSample(res);
+    } else {
+      await res.body?.cancel().catch(() => undefined);
+    }
     const hasSseFrame =
       sample.includes("retry:") &&
       (sample.includes("event:") || sample.includes("data:") || sample.includes(": heartbeat"));
     record(
       "api_v1_updates_sse",
-      res.status === 200 && ct.startsWith("text/event-stream") && cc.includes("no-store") && hasSseFrame,
+      res.status === 200 &&
+        ct.startsWith("text/event-stream") &&
+        cc.includes("no-store") &&
+        accelBuffering === "no" &&
+        hasSseFrame,
       {
         status: res.status,
         contentType: ct,
         cacheControl: cc,
+        xAccelBuffering: accelBuffering || null,
         hasSseFrame,
       },
     );
@@ -561,7 +728,7 @@ export async function verifyLiveLeaderboard({
   // 7. `/controls/session` anonymous -> 401 + Cache-Control: no-store
   try {
     const res = await doFetch("/controls/session");
-    const text = await res.text();
+    const text = await readBoundedText(res);
     const cc = (res.headers.get("cache-control") ?? "").toLowerCase();
     record("controls_session_anonymous", res.status === 401 && cc.includes("no-store") && !text.includes('id="root"'), {
       status: res.status,
@@ -574,10 +741,9 @@ export async function verifyLiveLeaderboard({
   // 8. `/controls/auth/login` -> 302 to GitHub authorize with exact callback & empty scope
   try {
     const res = await doFetch("/controls/auth/login");
-    void res.body?.cancel().catch(() => undefined);
+    await res.body?.cancel().catch(() => undefined);
     const locationRaw = res.headers.get("location") ?? "";
     const cc = (res.headers.get("cache-control") ?? "").toLowerCase();
-    const setCookie = res.headers.get("set-cookie") ?? "";
     let locationOk = false;
     let redirectUri = null;
     let scopeValue = null;
@@ -596,7 +762,7 @@ export async function verifyLiveLeaderboard({
         pkceMethod === "S256" &&
         hasState;
     }
-    const cookieOk = setCookie.includes("__Host-controls_login=");
+    const cookieOk = hasValidLoginCookie(res.headers);
     record("controls_auth_login_redirect", res.status === 302 && locationOk && cookieOk && cc.includes("no-store"), {
       status: res.status,
       redirectUri,
@@ -620,9 +786,9 @@ export async function verifyLiveLeaderboard({
       },
       body: unsignedBody,
     });
-    const postText = await postRes.text();
+    const postText = await readBoundedText(postRes);
     const getRes = await doFetch("/webhooks/github");
-    const getText = await getRes.text();
+    const getText = await readBoundedText(getRes);
     const postOk = postRes.status === 401 && !postText.includes('id="root"');
     const getOk = (getRes.status === 405 || getRes.status === 404) && !getText.includes('id="root"');
     record("webhooks_github_unsigned_rejected", postOk && getOk, {
@@ -641,13 +807,16 @@ export async function verifyLiveLeaderboard({
     const actualBytes = Buffer.byteLength(probePath, "utf8");
     try {
       const res = await doFetch(probePath);
-      const text = await res.text();
-      // A 2xx response OR a backend JSON `public_projection_unavailable` (503) proves the request target
-      // cleared Cloudflare, nginx, and Fastify's request-target ceiling; 414/431/HTML errors indicate rejection.
+      const text = await readBoundedText(res);
+      // A 2xx response OR a backend JSON `public_snapshot_unavailable` / `public_projection_unavailable` (503)
+      // proves the request target cleared Cloudflare, nginx, and Fastify's request-target + scope validation;
+      // 414/431/400/HTML errors indicate rejection.
       let reachedBackendProjection = false;
       if (res.status === 503 && !text.includes('id="root"')) {
         try {
-          reachedBackendProjection = JSON.parse(text)?.error === "public_projection_unavailable";
+          const errCode = JSON.parse(text)?.error;
+          reachedBackendProjection =
+            errCode === "public_snapshot_unavailable" || errCode === "public_projection_unavailable";
         } catch {
           reachedBackendProjection = false;
         }
@@ -718,7 +887,14 @@ export async function verifyLiveLeaderboard({
     checks,
   };
 
-  assertNoSecretLeak(receipt, [cfAccessClientSecret].filter(Boolean));
+  const sensitiveAccessValues = [cfAccessClientId, cfAccessClientSecret].filter(Boolean);
+  assertNoSecretLeak(receipt, sensitiveAccessValues);
+  const serializedReceipt = JSON.stringify(receipt);
+  for (const sensitive of sensitiveAccessValues) {
+    if (serializedReceipt.includes(sensitive)) {
+      fail("secret_leak_detected", "Readback receipt unexpectedly contained Cloudflare Access credential");
+    }
+  }
   return receipt;
 }
 

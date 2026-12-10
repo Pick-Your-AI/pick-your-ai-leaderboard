@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { canonicalPublicScope, publicScopeKey } from "../../../packages/contracts/dist/index.js";
+import { publicationMonitorIdentity } from "../../../apps/pipeline/src/scope-storage.mjs";
 import { runProductionMigrations } from "../../db/migrate-production.mjs";
 import { AlertSinkError, createAlertSink, redactAlertText, sanitizeAlertPayload } from "../alert-sink.mjs";
 import { PublicErrorRateTracker, collectRedactedDiagnostics, createDiagnosticsServer } from "../diagnostics.mjs";
@@ -28,17 +31,24 @@ function createPgliteAdapter(engine) {
   };
 }
 
-test("redactAlertText and sanitizeAlertPayload strip URLs, emails, bearer/JWT tokens, and PEM headers", () => {
+test("redactAlertText and sanitizeAlertPayload strip URLs, DB URIs, emails, bearer/JWT tokens, and PEM headers", () => {
   const fakeJwt = ["eyJhbGciOiJSUzI1NiJ9", "eyJpc3MiOiIxMjM0NSJ9", "c2lnbmF0dXJlMTIzNDU2"].join(".");
-  const dirty = `Contact ops@example.org at https://internal.example.net/secret?x=1 with Bearer abcdef1234567890 and ${fakeJwt}`;
+  const dbUri = "postgresql://dbuser:secretPass99@db.internal:5432/leaderboard?sslmode=verify-full";
+  const dirty = `Contact ops@example.org at https://internal.example.net/secret?x=1 and ${dbUri} with Bearer abcdef1234567890 and ${fakeJwt}`;
   const cleaned = redactAlertText(dirty);
   assert.ok(!cleaned.includes("ops@example.org"));
   assert.ok(!cleaned.includes("https://internal.example.net"));
+  assert.ok(!cleaned.includes("secretPass99"));
+  assert.ok(!cleaned.includes("postgresql://"));
   assert.ok(!cleaned.includes("abcdef1234567890"));
   assert.ok(!cleaned.includes(fakeJwt));
   assert.ok(cleaned.includes("[REDACTED_EMAIL]"));
   assert.ok(cleaned.includes("[REDACTED_URL]"));
   assert.ok(cleaned.includes("[REDACTED]"));
+
+  // Repeated calls must remain stateless (no global regex lastIndex drift)
+  assert.equal(redactAlertText("https://a.example/x"), "[REDACTED_URL]");
+  assert.equal(redactAlertText("https://b.example/y"), "[REDACTED_URL]");
 
   const sourceKey = createHash("sha256").update("repository:2001").digest("hex");
   const payload = sanitizeAlertPayload({
@@ -49,12 +59,13 @@ test("redactAlertText and sanitizeAlertPayload strip URLs, emails, bearer/JWT to
     code: "source_unavailable",
     traceId: "trace-001",
     revision: "rev-1",
-    message: `Failure contacting https://api.github.com/repos/private ops@example.org`,
+    message: `Failure contacting https://api.github.com/repos/private ${dbUri} ops@example.org`,
     extraSecretField: "must-never-survive-projection",
   });
   const serialized = JSON.stringify(payload);
   assert.ok(!serialized.includes("must-never-survive-projection"));
   assert.ok(!serialized.includes("https://api.github.com"));
+  assert.ok(!serialized.includes("secretPass99"));
   assert.ok(!serialized.includes("ops@example.org"));
   assert.equal(payload.sourceKey, sourceKey);
 });
@@ -82,7 +93,8 @@ test("createAlertSink webhook delivers redacted JSON alerts, validates acknowled
       return;
     }
     if (responseMode === "missing_receipt") {
-      res.writeHead(200, { "content-type": "application/json" });
+      // Generic proxy x-request-id must NOT be accepted as an explicit alert acknowledgement receipt
+      res.writeHead(200, { "content-type": "application/json", "x-request-id": "proxy-req-999" });
       res.end(JSON.stringify({ ok: true }));
       return;
     }
@@ -94,10 +106,14 @@ test("createAlertSink webhook delivers redacted JSON alerts, validates acknowled
   const addr = server.address();
   const endpointUrl = `http://127.0.0.1:${addr.port}/alerts`;
 
-  // Rejects non-HTTPS endpoint without explicit local test opt-in
+  // Rejects non-HTTPS endpoint without explicit local test opt-in, and invalid environment labels eagerly
   assert.throws(
     () => createAlertSink({ kind: "webhook", endpointUrl }),
     (err) => err instanceof AlertSinkError && err.code === "invalid_alert_endpoint",
+  );
+  assert.throws(
+    () => createAlertSink({ kind: "webhook", endpointUrl, environment: "Production", allowLoopbackHttp: true }),
+    (err) => err instanceof AlertSinkError && err.code === "invalid_alert_config",
   );
 
   const sink = createAlertSink({
@@ -225,6 +241,13 @@ test("collectRedactedDiagnostics and loopback diagnostics server expose ingestio
       ('rc-test-1', 2001, 'issues', 'reconcile', 'complete', 1, '2026-12-09T11:00:00.000Z', '2026-12-09T12:00:00.000Z', 1, 10, 10, '2026-12-09T12:08:00.000Z', '2026-12-09T12:08:00.000Z')`,
   );
 
+  const defaultScope = canonicalPublicScope({
+    organization: "Pick-Your-AI",
+    repository: null,
+    workstream: null,
+    start: null,
+    end: null,
+  });
   const monitor = new OperationalMonitor({
     now: () => nowMs,
     freshnessBudgetMs: 300_000,
@@ -232,6 +255,17 @@ test("collectRedactedDiagnostics and loopback diagnostics server expose ingestio
     retentionMs: 600_000,
   });
   monitor.success({ source: "repository:2001", stage: "collection", latencyMs: 120, revision: "snap-1" });
+  monitor.success({
+    source: publicationMonitorIdentity(publicScopeKey(defaultScope)),
+    stage: "publication",
+    latencyMs: 40,
+    revision: "snap-1",
+  });
+
+  // Dynamic bucket scaling supports full 24h windows without exceeding bucket cap
+  const dayTracker = new PublicErrorRateTracker({ windowMs: 86_400_000, now: () => nowMs });
+  dayTracker.record(500);
+  assert.equal(dayTracker.snapshot().status5xx, 1);
 
   const errorTracker = new PublicErrorRateTracker({ windowMs: 300_000, now: () => nowMs });
   errorTracker.record(200);
@@ -248,11 +282,13 @@ test("collectRedactedDiagnostics and loopback diagnostics server expose ingestio
   const diagServer = createDiagnosticsServer({
     host: "127.0.0.1",
     port: 0,
+    cacheTtlMs: 0,
     getDiagnostics: () =>
       collectRedactedDiagnostics({
         db,
         monitor,
         repositories: [{ id: 2001, slug: "Pick-Your-AI/pick-your-ai-leaderboard" }],
+        scopes: [defaultScope],
         publicErrorTracker: errorTracker,
         now: () => nowMs,
       }),
@@ -281,10 +317,39 @@ test("collectRedactedDiagnostics and loopback diagnostics server expose ingestio
   assert.equal(metrics.repositories.length, 1);
   assert.equal(metrics.repositories[0].repositoryId, 2001);
   assert.equal(metrics.repositories[0].lastSuccessfulReconciliationAt, "2026-12-09T12:08:00.000Z");
+  assert.equal(metrics.publications.length, 1);
+  assert.equal(metrics.publications[0].state, "fresh");
   assert.ok(!JSON.stringify(metrics).includes("Pick-Your-AI/pick-your-ai-leaderboard"));
   assert.ok(!JSON.stringify(metrics).includes("bad_payload"));
 
-  // Unknown paths return 404, non-GET returns 405
+  // Unavailable repository_access degrades diagnostics even when queue & error rates are clean
+  await db.query(`DELETE FROM leaderboard_ingestion.inbox`);
+  await db.query(`UPDATE leaderboard_ingestion.repository_access SET state = 'unavailable' WHERE repository_id = 2001`);
+  const cleanTracker = new PublicErrorRateTracker({ windowMs: 300_000, now: () => nowMs });
+  const degradedSnap = await collectRedactedDiagnostics({
+    db,
+    monitor,
+    repositories: [{ id: 2001 }],
+    scopes: [defaultScope],
+    publicErrorTracker: cleanTracker,
+    now: () => nowMs,
+  });
+  assert.equal(degradedSnap.status, "degraded");
+  assert.equal(degradedSnap.repositories[0].accessState, "unavailable");
+
+  // Unknown paths return 404, non-GET returns 405, and malformed target returns 400 without crashing
   assert.equal((await fetch(`${base}/unknown`)).status, 404);
   assert.equal((await fetch(`${base}/internal/health`, { method: "POST" })).status, 405);
+  const badStatus = await new Promise((resolveStatus, rejectStatus) => {
+    const sock = createConnection({ host: "127.0.0.1", port: addr.port }, () => {
+      sock.write("GET http://[invalid HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    });
+    let raw = "";
+    sock.on("data", (chunk) => {
+      raw += chunk.toString("latin1");
+    });
+    sock.on("end", () => resolveStatus(Number(raw.split(" ")[1])));
+    sock.on("error", rejectStatus);
+  });
+  assert.equal(badStatus, 400);
 });

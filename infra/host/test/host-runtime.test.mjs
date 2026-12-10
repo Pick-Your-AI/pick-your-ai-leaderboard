@@ -387,6 +387,28 @@ test("host-config fails closed on missing receipts, synthetic markers, bad permi
       }),
     (err) => err instanceof HostConfigError && err.code === "invalid_private_file",
   );
+
+  // 11. Orphan alert webhook token and invalid LEADERBOARD_ENVIRONMENT fail closed
+  assert.throws(
+    () =>
+      loadHostRuntimeSettings({
+        env: { ...fixture.env, LEADERBOARD_ALERT_WEBHOOK_TOKEN: "orphan-token-without-url-12345" },
+        components,
+        skipDatabaseValidation: true,
+        allowEphemeralPorts: true,
+      }),
+    (err) => err instanceof HostConfigError && err.code === "orphan_alert_token",
+  );
+  assert.throws(
+    () =>
+      loadHostRuntimeSettings({
+        env: { ...fixture.env, LEADERBOARD_ENVIRONMENT: "Production" },
+        components,
+        skipDatabaseValidation: true,
+        allowEphemeralPorts: true,
+      }),
+    (err) => err instanceof HostConfigError && err.code === "invalid_environment",
+  );
 });
 
 test("server.mjs CLI fails closed with exit 1 and emits no secrets when config is absent", async () => {
@@ -418,7 +440,7 @@ test("infra/host/leaderboard.service enforces strict systemd hardening directive
     "ProtectSystem=strict",
     "NoNewPrivileges=true",
     "ReadWritePaths=/var/lib/leaderboard",
-    "InaccessiblePaths=/etc/leaderboard/tls /etc/leaderboard/backup /etc/leaderboard/nginx-origin-secret.conf",
+    "InaccessiblePaths=/etc/leaderboard/tls /etc/leaderboard/backup /etc/leaderboard/nginx-origin-secret.conf /var/lib/leaderboard/backups",
     "UMask=0077",
     "KillSignal=SIGTERM",
     "TimeoutStopSec=90s",
@@ -697,16 +719,18 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
   });
   assert.equal(whGoodSig.status, 202);
 
-  // 4b. Internal loopback diagnostics endpoint exposes live queue/repo/error-rate metrics & wired OperationalMonitor
+  // 4b. Internal loopback diagnostics endpoint exposes live queue/repo/publication/error-rate metrics & wired OperationalMonitor
   const diagBase = `http://127.0.0.1:${host.addresses.diagnostics.port}`;
   const diagHealthRes = await fetch(`${diagBase}/internal/health`);
   assert.equal(diagHealthRes.status, 200);
   const diagMetricsRes = await fetch(`${diagBase}/internal/metrics`);
   assert.equal(diagMetricsRes.status, 200);
   const diagMetrics = await diagMetricsRes.json();
-  assert.ok(diagMetrics.publicHttp.totalRequests >= 4);
+  // `/healthz` probes are excluded from publicHttp request counts so liveness probes cannot dilute 5xx rates
+  assert.equal(diagMetrics.publicHttp.totalRequests, 3);
   assert.equal(diagMetrics.repositories.length, 1);
   assert.equal(diagMetrics.repositories[0].repositoryId, 2001);
+  assert.equal(diagMetrics.publications.length, 1);
   assert.equal(diagMetrics.monitor.freshnessBudgetMs, 300_000);
 
   const alertReceipt = await host.monitor.failure({

@@ -6,7 +6,12 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { ControlStore } from "../../../apps/controls/src/store.mjs";
-import { ControlsExpiryCliError, parseExpiryCliArgs, runControlsExpiryJob } from "../run-controls-expiry.mjs";
+import {
+  ControlsExpiryCliError,
+  buildScheduledReceiptId,
+  parseExpiryCliArgs,
+  runControlsExpiryJob,
+} from "../run-controls-expiry.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -99,6 +104,39 @@ test("runControlsExpiryJob prunes expired sessions/OAuth handshakes idempotently
   } finally {
     verify.close();
   }
+
+  // 5. Sub-second receipt IDs stay distinct so rapid calls never collide on cutoff
+  assert.notEqual(buildScheduledReceiptId(1_700_000_000_001), buildScheduledReceiptId(1_700_000_000_002));
+
+  // 6. skipIfEmpty avoids consuming receipt budget when nothing is expired, while still failing closed if unauthorized
+  await assert.rejects(
+    () =>
+      runControlsExpiryJob({
+        controlsDbPath: dbPath,
+        receiptId: "scheduled-noop-unauth",
+        cutoff: 2_500,
+        authorized: false,
+        skipIfEmpty: true,
+        now: () => 3_000,
+      }),
+    /authentication_expiry_not_authorized/,
+  );
+  const noopResult = await runControlsExpiryJob({
+    controlsDbPath: dbPath,
+    receiptId: "scheduled-noop-2",
+    cutoff: 2_500,
+    authorized: true,
+    skipIfEmpty: true,
+    now: () => 3_000,
+  });
+  assert.equal(noopResult.skipped, true);
+  assert.equal(noopResult.reason, "no_expired_records");
+  const verifyReceipts = new ControlStore(dbPath);
+  try {
+    assert.equal(Object.hasOwn(verifyReceipts.read().authenticationExpiryReceipts, "scheduled-noop-2"), false);
+  } finally {
+    verifyReceipts.close();
+  }
 });
 
 test("run-controls-expiry.mjs CLI requires --authorize, prints sanitized receipt JSON, and rejects future cutoffs", async (t) => {
@@ -157,15 +195,16 @@ test("auth-expiry systemd service and timer enforce least privilege and network 
     "User=leaderboard",
     "Group=leaderboard",
     "infra/retention/run-controls-expiry.mjs",
-    "--authorize",
+    "--authorize --skip-if-empty",
     "ProtectSystem=strict",
     "ReadWritePaths=/var/lib/leaderboard/controls",
+    "/var/lib/leaderboard/backups",
     "PrivateNetwork=true",
     "NoNewPrivileges=true",
     "UMask=0077",
   ]) {
     assert.ok(service.includes(directive), `leaderboard-auth-expiry.service missing ${directive}`);
   }
-  assert.ok(timer.includes("OnCalendar=*:0/15"));
+  assert.ok(timer.includes("OnCalendar=*-*-* 04:00:00 UTC"));
   assert.ok(timer.includes("Unit=leaderboard-auth-expiry.service"));
 });

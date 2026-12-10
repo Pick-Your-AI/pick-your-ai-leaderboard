@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
+import { createService } from "../../apps/service/dist/app.js";
+import { legacyScope, scopeFixture } from "../../tests/fixtures/public-scope.mjs";
 import {
   READBACK_RECEIPT_SCHEMA,
   ReadbackError,
@@ -76,7 +78,7 @@ async function startMockLeaderboardOrigin(
         "referrer-policy": "no-referrer",
         "cross-origin-opener-policy": "same-origin",
         "cross-origin-resource-policy": "same-origin",
-        "strict-transport-security": "max-age=31536000",
+        "strict-transport-security": "includeSubDomains; max-age=31536000",
       });
       res.end(html);
       return;
@@ -222,11 +224,92 @@ test("verifyLiveLeaderboard catches webhook SPA fallback, non-empty OAuth scope,
   assert.ok(receipt.failedChecks.includes("webhooks_github_unsigned_rejected"));
 });
 
-test("buildUrlLengthProbePath generates valid bounded probe paths up to 48 KiB and verifyEmbeddedMetaCspAndRobots detects indexing drift", () => {
-  const p32k = buildUrlLengthProbePath("issues_opened", 32_768);
-  assert.ok(Buffer.byteLength(p32k, "utf8") >= 32_000);
-  const p48k = buildUrlLengthProbePath("issues_opened", 49_152);
-  assert.ok(Buffer.byteLength(p48k, "utf8") >= 48_000);
+test("buildUrlLengthProbePath matches apps/service canonical public-scope contract up to 40 KiB against real createService()", async (t) => {
+  for (const size of [2048, 8192, 16384, 31744, 32768, 40960]) {
+    const probePath = buildUrlLengthProbePath("pr_merged", size);
+    const bytes = Buffer.byteLength(probePath, "utf8");
+    assert.ok(bytes >= size - 2 && bytes <= size + 2, `Expected ~${size} bytes, got ${bytes}`);
+    const parsed = new URL(probePath, "https://leaderboard.pickyour.ai");
+    assert.equal(parsed.searchParams.getAll("project").length, 1);
+    assert.equal(parsed.searchParams.get("context"), "current");
+    const ids = parsed.searchParams.get("project").split(",");
+    assert.ok(ids.length >= 1 && ids.length <= 100);
+    assert.equal(new Set(ids).size, ids.length);
+    for (const id of ids) {
+      assert.match(id, /^[A-Za-z0-9_=.:-]{1,128}$/);
+    }
+  }
+
+  // Exercise the REAL Fastify public service (`apps/service`) to confirm zero 400 invalid_query/invalid_public_scope
+  // rejections and proper 503 `public_snapshot_unavailable` recognition up to 40 KiB (origin 48 KiB ceiling).
+  const readFixture = scopeFixture(legacyScope);
+  const service = createService({
+    now: () => Date.parse("2026-10-18T00:00:00.000Z"),
+    source: {
+      async read(selected) {
+        if (selected.projects && selected.projects.length > 0) return null;
+        return structuredClone(readFixture);
+      },
+    },
+  });
+  await service.listen({ host: "127.0.0.1", port: 0 });
+  t.after(() => service.close());
+  const svcPort = service.server.address().port;
+
+  // Proxy `/api/v1/*` to the real createService() and serve static/controls/webhook fixtures locally
+  const mockOrigin = await startMockLeaderboardOrigin(t, { maxUrlBytes: 65_536 });
+  const proxyServer = createServer({ maxHeaderSize: 65_536 }, async (req, res) => {
+    const targetBase = (req.url ?? "/").startsWith("/api/v1") ? `http://127.0.0.1:${svcPort}` : mockOrigin;
+    const upstream = await fetch(`${targetBase}${req.url}`, {
+      method: req.method,
+      redirect: "manual",
+      headers: req.headers["content-type"] ? { "content-type": req.headers["content-type"] } : undefined,
+      body: req.method === "POST" ? Buffer.from("{}") : undefined,
+    });
+    const outHeaders = {};
+    upstream.headers.forEach((value, key) => {
+      if (key !== "transfer-encoding") outHeaders[key] = value;
+    });
+    res.writeHead(upstream.status, outHeaders);
+    const body = Buffer.from(await upstream.arrayBuffer());
+    res.end(body);
+  });
+  await new Promise((resolveListen) => proxyServer.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => new Promise((resolveClose) => proxyServer.close(resolveClose)));
+  const proxyOrigin = `http://127.0.0.1:${proxyServer.address().port}`;
+
+  const receipt = await verifyLiveLeaderboard({
+    baseUrl: proxyOrigin,
+    metric: "pr_merged",
+    expectedSha: COMMIT_SHA,
+    expectedOauthCallback: "https://leaderboard.pickyour.ai/controls/auth/callback",
+    allowLocalHttp: true,
+    verifyTls: false,
+  });
+  assert.equal(receipt.passed, true, `Unexpected failed checks: ${JSON.stringify(receipt.failedChecks)}`);
+  assert.equal(receipt.urlCeiling.classification, "origin_48kb_ceiling_supported");
+  assert.ok(receipt.urlCeiling.maxAcceptedRequestTargetBytes >= 40_960);
+
+  // Disabling TLS verification on an https:// target must fail closed (`https_tls` fails), never fabricate a pass
+  const tlsDisabledReceipt = await verifyLiveLeaderboard({
+    baseUrl: "https://leaderboard.pickyour.ai",
+    verifyTls: false,
+    fetchImpl: () => Promise.reject(new Error("offline")),
+  });
+  assert.equal(tlsDisabledReceipt.passed, false);
+  assert.ok(tlsDisabledReceipt.failedChecks.includes("https_tls"));
+
+  // Placeholder CF Access headers fail closed
+  await assert.rejects(
+    () =>
+      verifyLiveLeaderboard({
+        baseUrl: proxyOrigin,
+        allowLocalHttp: true,
+        cfAccessClientId: "REPLACE_ME",
+        cfAccessClientSecret: "secret-value-1234",
+      }),
+    (err) => err instanceof ReadbackError && err.code === "invalid_access_headers",
+  );
 
   const noindexHtml = buildSpaHtml({ includeNoindex: true });
   assert.equal(verifyEmbeddedMetaCspAndRobots(noindexHtml, { apiBase: "/api/v1", indexingAllowed: false }).ok, true);

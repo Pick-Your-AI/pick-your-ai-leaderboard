@@ -2,26 +2,31 @@
 /**
  * Coordinated application-consistent encrypted backup runner (docs/OPERATIONS_PLAN.md, issue #103).
  *
- * Captures all four backend state planes into a single authenticated AES-256-GCM manifest
- * wrapped via `infra/recovery/backup.mjs`:
+ * Captures all four backend state planes into a single gzipped, authenticated AES-256-GCM
+ * manifest wrapped via `infra/recovery/backup.mjs`:
  *   1. SQLite Controls DB via SQLite's online backup API (`node:sqlite` `backup()` — NEVER raw `cp`)
- *   2. Managed PostgreSQL 17 plain dump (`pg_dump` over `sslmode=verify-full`, or injected dumper)
+ *   2. Managed PostgreSQL 17 plain dump (`pg_dump` over `sslmode=verify-full`, credentials strictly via env)
  *   3. Private collector checkpoints (`/var/lib/leaderboard/checkpoints/`)
  *   4. Current retirement-authority metadata (`/var/lib/leaderboard/checkpoint-authority/` +
- *      retired repository records + controls suppression/correction digests)
+ *      PostgreSQL `repository_retirements` + controls suppression/correction digests)
  *
- * Writes an immutable `.lbbackup` file locally, verifies its SHA-256, optionally pushes to
- * off-host storage, and optionally prunes expired local `.lbbackup` files via `expireBackups()`.
+ * Security invariants:
+ *   - Credentials are NEVER passed on process argv (`PGHOST`/`PGUSER`/`PGPASSWORD` env only).
+ *   - Directory traversal uses `O_DIRECTORY | O_NOFOLLOW` + `realpath` containment + UID match,
+ *     preventing `leaderboard -> root` symlink-swap arbitrary file exfiltration.
+ *   - Enforces disjointness of `outputDir` from all three live state directories.
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync, backup as sqliteOnlineBackup } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
+import pg from "pg";
 import { validateProductionDatabaseUrl } from "../db/migrate-production.mjs";
 import { assertDisjointPaths, assertPrivateDirectoryMode, assertPrivateFileMode } from "../host/host-config.mjs";
 import { encryptBackup, expireBackups, writeBackup } from "./backup.mjs";
@@ -32,11 +37,13 @@ export const COORDINATED_BUNDLE_SCHEMA = "coordinated-backup-bundle/v1";
 export const COORDINATED_BACKUP_RECEIPT_SCHEMA = "coordinated-backup-receipt/v1";
 
 const DEFAULT_RETENTION_DAYS = 14;
+const MAX_BACKUP_PAYLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_TREE_BYTES = 16 * 1024 * 1024;
 const MAX_TREE_FILES = 2_000;
 const MAX_PG_DUMP_BYTES = 48 * 1024 * 1024;
 const MAX_SQLITE_BYTES = 16 * 1024 * 1024;
 const PLACEHOLDER_RE = /REPLACE_FROM_SECRET_MANAGER|REPLACE_WITH_|CHANGE_ME|PENDING_|UNAPPROVED|TODO_/i;
+const UNSAFE_CTRL_RE = /[\r\n\u0000-\u001f\u007f]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 
 function sha256(buf) {
@@ -53,6 +60,30 @@ export class CoordinatedBackupError extends Error {
 
 function fail(code, message) {
   throw new CoordinatedBackupError(code, message);
+}
+
+/**
+ * Extracts PostgreSQL client environment variables (`PGHOST`, `PGPORT`, `PGDATABASE`,
+ * `PGUSER`, `PGPASSWORD`, `PGSSLMODE`, `PGSSLROOTCERT`) from a validated database config
+ * so passwords are NEVER placed on process command-line arguments (`/proc/<pid>/cmdline`).
+ */
+export function buildPgEnvFromValidatedUrl(validated, env = process.env) {
+  const parsed = new URL(validated.connectionString);
+  const pgEnv = {
+    PATH: env.PATH ?? "/usr/bin:/bin",
+    PGHOST: parsed.hostname,
+    PGPORT: parsed.port || "5432",
+    PGDATABASE: decodeURIComponent(parsed.pathname.slice(1)),
+    PGSSLMODE: "verify-full",
+    PGSSLROOTCERT: validated.caPath,
+  };
+  if (parsed.username) {
+    pgEnv.PGUSER = decodeURIComponent(parsed.username);
+  }
+  if (parsed.password) {
+    pgEnv.PGPASSWORD = decodeURIComponent(parsed.password);
+  }
+  return pgEnv;
 }
 
 /**
@@ -106,6 +137,8 @@ export function loadBackupKeyFile(keyPath) {
 /**
  * Captures an application-consistent snapshot of the SQLite controls database using SQLite's
  * online backup API (`node:sqlite` `backup()`), never raw `cp`, and validates `PRAGMA integrity_check`.
+ * Note: requires a recovered rollback journal (if the host crashed mid-transaction on a read-only
+ * mount, fails explicitly with `sqlite_hot_journal_readonly`).
  */
 export async function captureConsistentSqliteBackup(controlsDbPath) {
   assertPrivateDirectoryMode(resolve(controlsDbPath, ".."), "controls directory");
@@ -119,12 +152,20 @@ export async function captureConsistentSqliteBackup(controlsDbPath) {
     try {
       sourceDb.exec("PRAGMA busy_timeout = 5000;");
       await sqliteOnlineBackup(sourceDb, snapshotPath);
+    } catch (error) {
+      if (error && typeof error === "object" && /READONLY/i.test(String(error.message ?? ""))) {
+        fail(
+          "sqlite_hot_journal_readonly",
+          "SQLite online backup failed on read-only mount (hot journal requires host recovery first)",
+        );
+      }
+      throw error;
     } finally {
       sourceDb.close();
     }
     await chmod(snapshotPath, 0o600);
 
-    // Verify snapshot integrity and extract non-secret authority summary (never sessions/oauth/CSRF tokens!)
+    // Verify snapshot integrity and extract non-secret authority summary (never sessions/oauth/CSRF tokens)
     const verifyDb = new DatabaseSync(snapshotPath, { readOnly: true });
     let controlsSummary;
     try {
@@ -167,16 +208,57 @@ export async function captureConsistentSqliteBackup(controlsDbPath) {
   }
 }
 
+function assertContainedRealpath(candidatePath, realRoot, label) {
+  const resolved = realpathSync(candidatePath);
+  const rel = relative(realRoot, resolved);
+  if (rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel))) {
+    return resolved;
+  }
+  fail("path_escape_detected", `Resolved path escaped ${label}`);
+}
+
 /**
  * Snapshots all regular non-symlink files inside a private 0700 directory tree with
- * bounded file count and byte budgets (never follows symlinks or escapes root).
+ * bounded file count and byte budgets. Verifies `O_DIRECTORY | O_NOFOLLOW`, `realpath`
+ * containment, and uniform file/directory UID ownership to block symlink-swap TOCTOU attacks.
  */
 export async function capturePrivateDirectoryTree(dirPath, label) {
   const realRoot = assertPrivateDirectoryMode(dirPath, label);
+  const rootDirFd = openSync(realRoot, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  let rootUid;
+  try {
+    rootUid = fstatSync(rootDirFd).uid;
+  } finally {
+    closeSync(rootDirFd);
+  }
+
   const files = [];
   let totalBytes = 0;
 
   async function walk(currentDir) {
+    // Open each directory with O_DIRECTORY | O_NOFOLLOW and verify containment + owner UID
+    let dirFd;
+    try {
+      dirFd = openSync(currentDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+    } catch (error) {
+      if (error && typeof error === "object" && error.code === "ELOOP") {
+        fail("symlink_in_state_tree", `Refusing symbolic link directory inside ${label}`);
+      }
+      fail("state_tree_read_failed", `Failed to open directory inside ${label}`);
+    }
+    try {
+      const dirStat = fstatSync(dirFd);
+      if (!dirStat.isDirectory()) {
+        fail("invalid_state_tree_file", `Expected directory inside ${label}`);
+      }
+      if (process.platform !== "win32" && dirStat.uid !== rootUid) {
+        fail("state_tree_owner_mismatch", `Refusing directory with unexpected owner UID inside ${label}`);
+      }
+      assertContainedRealpath(currentDir, realRoot, label);
+    } finally {
+      closeSync(dirFd);
+    }
+
     const entries = await readdir(currentDir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
@@ -194,10 +276,15 @@ export async function capturePrivateDirectoryTree(dirPath, label) {
         if (files.length >= MAX_TREE_FILES) {
           fail("state_tree_file_limit", `${label} exceeded maximum file count (${MAX_TREE_FILES})`);
         }
+        // Re-verify parent containment right before opening the file and verify owner UID on the FD
+        assertContainedRealpath(currentDir, realRoot, label);
         let fd;
         try {
           fd = openSync(fullPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-        } catch {
+        } catch (error) {
+          if (error && typeof error === "object" && error.code === "ELOOP") {
+            fail("symlink_in_state_tree", `Refusing symbolic link file inside ${label}`);
+          }
           fail("state_tree_read_failed", `Failed to read regular file in ${label}`);
         }
         let content;
@@ -206,6 +293,10 @@ export async function capturePrivateDirectoryTree(dirPath, label) {
           if (!st.isFile() || st.nlink !== 1) {
             fail("invalid_state_tree_file", `Refusing non-regular or hardlinked file in ${label}`);
           }
+          if (process.platform !== "win32" && st.uid !== rootUid) {
+            fail("state_tree_owner_mismatch", `Refusing file with unexpected owner UID inside ${label}`);
+          }
+          assertContainedRealpath(fullPath, realRoot, label);
           totalBytes += st.size;
           if (totalBytes > MAX_TREE_BYTES) {
             fail("state_tree_byte_limit", `${label} exceeded maximum backup size (${MAX_TREE_BYTES} bytes)`);
@@ -230,7 +321,8 @@ export async function capturePrivateDirectoryTree(dirPath, label) {
 
 /**
  * Extracts retired repository IDs and authoritative tombstone hashes from captured
- * checkpoint-authority JSON files so restore drills can enforce strict retirement precedence.
+ * checkpoint-authority JSON files (`<repositoryId>.json` written by FileCheckpointStore)
+ * and PostgreSQL `repository_retirements` rows.
  */
 export function extractRetirementAuthorityMetadata(authorityTree, controlsSummary, retiredRepoRows = []) {
   const tombstones = [];
@@ -242,7 +334,8 @@ export function extractRetirementAuthorityMetadata(authorityTree, controlsSummar
       if (
         parsed &&
         parsed.schemaVersion === "repository-checkpoint-tombstone/v1" &&
-        Number.isSafeInteger(parsed.repositoryId)
+        Number.isSafeInteger(parsed.repositoryId) &&
+        parsed.repositoryId >= 1
       ) {
         retiredRepoIds.add(parsed.repositoryId);
         tombstones.push({
@@ -260,8 +353,9 @@ export function extractRetirementAuthorityMetadata(authorityTree, controlsSummar
   }
 
   for (const row of retiredRepoRows) {
-    if (Number.isSafeInteger(Number(row.repository_id))) {
-      retiredRepoIds.add(Number(row.repository_id));
+    const id = Number(row.repository_id);
+    if (Number.isSafeInteger(id) && id >= 1) {
+      retiredRepoIds.add(id);
     }
   }
 
@@ -277,26 +371,18 @@ export function extractRetirementAuthorityMetadata(authorityTree, controlsSummar
 
 /**
  * Dumps Managed PostgreSQL 17 over mandatory `sslmode=verify-full` using `pg_dump`.
- * Credentials are passed only via child env (never logged or emitted on errors).
+ * Credentials are passed strictly via child environment variables (NEVER in process argv).
  */
 export async function defaultDumpPostgres({ databaseUrl, env = process.env, pgDumpBin = "pg_dump" }) {
   const validated = validateProductionDatabaseUrl(databaseUrl, env);
-  const childEnv = {
-    PATH: env.PATH ?? "/usr/bin:/bin",
-    PGSSLMODE: "verify-full",
-    PGSSLROOTCERT: validated.caPath,
-  };
+  const childEnv = buildPgEnvFromValidatedUrl(validated, env);
   try {
-    const { stdout } = await execFileAsync(
-      pgDumpBin,
-      ["--format=plain", "--no-owner", "--no-acl", "--dbname", validated.connectionString],
-      {
-        env: childEnv,
-        encoding: "buffer",
-        maxBuffer: MAX_PG_DUMP_BYTES,
-        timeout: 600_000,
-      },
-    );
+    const { stdout } = await execFileAsync(pgDumpBin, ["--format=plain", "--no-owner", "--no-acl"], {
+      env: childEnv,
+      encoding: "buffer",
+      maxBuffer: MAX_PG_DUMP_BYTES,
+      timeout: 600_000,
+    });
     if (!Buffer.isBuffer(stdout) || stdout.length === 0) {
       fail("pg_dump_empty", "PostgreSQL dump produced zero bytes");
     }
@@ -304,6 +390,34 @@ export async function defaultDumpPostgres({ databaseUrl, env = process.env, pgDu
   } catch (error) {
     if (error instanceof CoordinatedBackupError) throw error;
     fail("pg_dump_failed", "PostgreSQL dump failed; verify pg_dump availability, verify-full TLS, and read grants");
+  }
+}
+
+/**
+ * Reads current retired repository IDs from Managed PostgreSQL 17 over verify-full TLS.
+ */
+export async function defaultReadRetiredRepos({ databaseUrl, env = process.env }) {
+  const validated = validateProductionDatabaseUrl(databaseUrl, env);
+  const client = new pg.Client({
+    connectionString: validated.connectionString,
+    ssl: validated.ssl,
+    connectionTimeoutMillis: 10_000,
+    query_timeout: 15_000,
+    statement_timeout: 15_000,
+  });
+  client.on("error", () => {});
+  await client.connect();
+  try {
+    const exists = (await client.query("SELECT to_regclass('leaderboard_ingestion.repository_retirements') AS name"))
+      .rows[0]?.name;
+    if (!exists) return [];
+    return (
+      await client.query(
+        "SELECT repository_id, operation_id, policy_version, authorization_receipt FROM leaderboard_ingestion.repository_retirements ORDER BY repository_id",
+      )
+    ).rows;
+  } finally {
+    await client.end();
   }
 }
 
@@ -327,9 +441,27 @@ function validateUploadUrl(rawUrl, { allowLoopbackHttp = false } = {}) {
   fail("invalid_upload_url", "Off-host backup upload URL must use HTTPS");
 }
 
+function readBackupFileNoFollow(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch {
+    fail("backup_file_read_failed", "Failed to open local backup file safely (O_NOFOLLOW)");
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || st.size <= 0 || st.size > MAX_BACKUP_PAYLOAD_BYTES * 3) {
+      fail("backup_file_read_failed", "Local backup file failed safety validation");
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
- * Default off-host HTTPS PUT uploader (compatible with presigned S3/R2/Spaces object URLs
- * or an authenticated HTTPS backup receiver) with SHA-256 integrity header verification.
+ * Default off-host HTTPS PUT uploader with strict authToken validation, O_NOFOLLOW read,
+ * and SHA-256 integrity header verification.
  */
 export async function uploadBackupHttp({
   uploadUrl,
@@ -341,8 +473,19 @@ export async function uploadBackupHttp({
   timeoutMs = 120_000,
 }) {
   const safeBase = validateUploadUrl(uploadUrl, { allowLoopbackHttp });
+  if (authToken !== undefined && authToken !== "") {
+    if (
+      typeof authToken !== "string" ||
+      authToken.length < 16 ||
+      authToken.length > 4096 ||
+      UNSAFE_CTRL_RE.test(authToken) ||
+      PLACEHOLDER_RE.test(authToken)
+    ) {
+      fail("invalid_upload_token", "Off-host backup upload authToken is invalid or placeholder");
+    }
+  }
   const targetUrl = safeBase.endsWith("/") ? `${safeBase}${encodeURIComponent(basename(filePath))}` : safeBase;
-  const payload = await readFile(filePath);
+  const payload = readBackupFileNoFollow(filePath);
   const actualSha = sha256(payload);
   if (envelopeSha256 && actualSha !== envelopeSha256) {
     fail("upload_checksum_mismatch", "Local backup file changed before off-host upload");
@@ -378,8 +521,8 @@ export async function uploadBackupHttp({
 
 /**
  * Executes a full coordinated encrypted backup across SQLite (online backup API), PostgreSQL,
- * checkpoints, and retirement-authority metadata, storing an immutable `.lbbackup` envelope
- * and optionally pushing it off-host and expiring stale local backups.
+ * checkpoints, and retirement-authority metadata, compressing and encrypting into an immutable
+ * `.lbbackup` envelope and optionally pushing off-host and expiring stale local backups.
  */
 export async function runCoordinatedBackup({
   controlsDbPath,
@@ -410,11 +553,15 @@ export async function runCoordinatedBackup({
     fail("invalid_output_dir", "Backup output directory must be an absolute path");
   }
 
-  // Enforce strict directory permissions & disjointness before touching any state
-  assertDisjointPaths(checkpointsDir, checkpointAuthorityDir, "checkpoints and checkpoint-authority");
-  assertDisjointPaths(resolve(controlsDbPath, ".."), checkpointsDir, "controls and checkpoints");
-  assertDisjointPaths(resolve(controlsDbPath, ".."), checkpointAuthorityDir, "controls and checkpoint-authority");
+  // Enforce strict directory permissions & disjointness across ALL 4 directories
+  const controlsDir = resolve(controlsDbPath, "..");
   assertPrivateDirectoryMode(outputDir, "backup output directory");
+  assertDisjointPaths(checkpointsDir, checkpointAuthorityDir, "checkpoints and checkpoint-authority");
+  assertDisjointPaths(controlsDir, checkpointsDir, "controls and checkpoints");
+  assertDisjointPaths(controlsDir, checkpointAuthorityDir, "controls and checkpoint-authority");
+  assertDisjointPaths(outputDir, controlsDir, "backup output and controls");
+  assertDisjointPaths(outputDir, checkpointsDir, "backup output and checkpoints");
+  assertDisjointPaths(outputDir, checkpointAuthorityDir, "backup output and checkpoint-authority");
 
   const capturedAtMs = now();
   const createdAt = new Date(capturedAtMs).toISOString();
@@ -424,7 +571,7 @@ export async function runCoordinatedBackup({
   // 1. Application-consistent SQLite backup via online backup API
   const sqliteSnap = await captureConsistentSqliteBackup(controlsDbPath);
 
-  // 2. PostgreSQL dump
+  // 2. PostgreSQL dump + retired repository query
   const pgDumpBytes =
     typeof dumpPostgres === "function" ? await dumpPostgres() : await defaultDumpPostgres({ databaseUrl, env });
   if (!Buffer.isBuffer(pgDumpBytes) || pgDumpBytes.length === 0) {
@@ -435,14 +582,19 @@ export async function runCoordinatedBackup({
   // 3. Private collector checkpoints & disjoint retirement-authority tree
   const checkpointsTree = await capturePrivateDirectoryTree(checkpointsDir, "checkpoints directory");
   const authorityTree = await capturePrivateDirectoryTree(checkpointAuthorityDir, "checkpoint-authority directory");
-  const retiredRepoRows = typeof readRetiredRepos === "function" ? await readRetiredRepos() : [];
+  const retiredRepoRows =
+    typeof readRetiredRepos === "function"
+      ? await readRetiredRepos()
+      : databaseUrl
+        ? await defaultReadRetiredRepos({ databaseUrl, env })
+        : [];
   const retirementAuthority = extractRetirementAuthorityMetadata(
     authorityTree,
     sqliteSnap.controlsSummary,
     retiredRepoRows,
   );
 
-  // 4. Assemble coordinated bundle & encrypt via infra/recovery/backup.mjs
+  // 4. Assemble coordinated bundle, gzip-compress to stay within backup.mjs's 64 MiB bound, and encrypt
   const coordinatedBundle = {
     schemaVersion: COORDINATED_BUNDLE_SCHEMA,
     capturedAt: createdAt,
@@ -472,11 +624,18 @@ export async function runCoordinatedBackup({
       retirementAuthority,
     },
   };
-  const bundleBuffer = Buffer.from(JSON.stringify(coordinatedBundle), "utf8");
+  const bundleBuffer = gzipSync(Buffer.from(JSON.stringify(coordinatedBundle), "utf8"), { level: 6 });
+  if (bundleBuffer.length > MAX_BACKUP_PAYLOAD_BYTES) {
+    fail(
+      "backup_bundle_exceeds_64mib",
+      `Compressed coordinated backup bundle (${bundleBuffer.length} bytes) exceeds 64 MiB backup.mjs bound`,
+    );
+  }
 
   const coordinatedWatermarks = {
     ...watermarks,
     capturedAt: createdAt,
+    bundleEncoding: "gzip",
     controlsRevision: sqliteSnap.controlsSummary.revision,
     retiredRepositoryIds: retirementAuthority.retiredRepositoryIds,
     checkpointTreeSha256: checkpointsTree.sha256,
@@ -498,7 +657,7 @@ export async function runCoordinatedBackup({
   const filename = `leaderboard-${stamp}-${envelope.dumpSha256.slice(0, 12)}.lbbackup`;
   const targetPath = join(outputDir, filename);
   const writeReceipt = await writeBackup(targetPath, envelope);
-  const envelopeFileSha256 = sha256(await readFile(targetPath));
+  const envelopeFileSha256 = sha256(readBackupFileNoFollow(targetPath));
 
   // 5. Optional off-host push (fail closed if configured and upload fails)
   let offHostReceipt = { uploaded: false };
@@ -529,6 +688,7 @@ export async function runCoordinatedBackup({
     filePath: targetPath,
     envelopeSha256: envelopeFileSha256,
     bundleDumpSha256: writeReceipt.dumpSha256,
+    compressedBundleBytes: bundleBuffer.length,
     artifacts: {
       postgresSha256: pgDumpSha256,
       postgresBytes: pgDumpBytes.length,
@@ -618,7 +778,6 @@ async function main(argv = process.argv.slice(2)) {
     pruneExpired: args.pruneExpired,
     env: process.env,
   });
-  // Emit sanitized receipt only (zero plaintext dumps, keys, or connection URIs)
   console.info(JSON.stringify(receipt, null, 2));
 }
 

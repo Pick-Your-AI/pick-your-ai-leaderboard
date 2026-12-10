@@ -3,10 +3,10 @@
  *
  * Security & privacy invariants (docs/OPERATIONS_PLAN.md):
  *   - Accepts ONLY fixed-field monitor events (sourceKey is SHA-256 hex, never raw names).
- *   - Scrubs and fails closed if any URL, email address, raw credential/token, or PEM key
- *     would enter the outbound alert payload.
+ *   - Scrubs and fails closed if any URI (http/https/postgres/etc.), email address,
+ *     raw credential/token, or PEM key would enter the outbound alert payload.
  *   - Never fabricates delivery: returns `{ accepted: true, id }` ONLY when the remote
- *     destination returns 2xx (or email transport accepts) with a validated receipt ID.
+ *     destination returns 2xx (or email transport accepts) with an explicit alert receipt ID.
  */
 
 export const ALERT_SCHEMA_VERSION = "leaderboard-alert/v1";
@@ -22,15 +22,21 @@ const ALLOWED_CODES = new Set([
 const RECEIPT_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 const SOURCE_KEY_RE = /^[a-f0-9]{64}$/;
 const BOUNDED_TOKEN_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
+const ENV_LABEL_RE = /^[a-z0-9_-]{1,32}$/;
+const SERVICE_LABEL_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const PLACEHOLDER_RE = /REPLACE_FROM_SECRET_MANAGER|REPLACE_WITH_|CHANGE_ME|PENDING_|UNAPPROVED|TODO_/i;
 const SIMPLE_EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 
-// Patterns scrubbed before delivery and asserted absent before transmission.
-const URL_RE = /\bhttps?:\/\/[^\s"'<>]+/gi;
-const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-const SECRET_PATTERN_RE =
+// Global regexes for scrubbing text; non-global counterparts for stateless `.test()` checks.
+const URI_REPLACE_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const URI_TEST_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/i;
+const EMAIL_REPLACE_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const EMAIL_TEST_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
+const SECRET_REPLACE_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._~+/-]{12,}=*|Basic\s+[A-Za-z0-9+/=]{12,}/gi;
+const SECRET_TEST_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._~+/-]{12,}=*|Basic\s+[A-Za-z0-9+/=]{12,}/i;
 const UNSAFE_CTRL_RE = /[\r\n\u0000-\u001f\u007f]/;
 
 export class AlertSinkError extends Error {
@@ -46,15 +52,15 @@ function fail(code, message) {
 }
 
 /**
- * Redacts URLs, emails, bearer/GitHub/JWT tokens, and private keys from free text
- * while keeping fixed operational guidance readable.
+ * Redacts URIs (HTTP/HTTPS/PostgreSQL/etc.), emails, bearer/GitHub/JWT tokens, and private keys
+ * from free text while keeping fixed operational guidance readable.
  */
 export function redactAlertText(text, maxLength = 500) {
   if (typeof text !== "string") return "";
   const cleaned = text
-    .replace(SECRET_PATTERN_RE, "[REDACTED]")
-    .replace(URL_RE, "[REDACTED_URL]")
-    .replace(EMAIL_RE, "[REDACTED_EMAIL]")
+    .replace(SECRET_REPLACE_RE, "[REDACTED]")
+    .replace(URI_REPLACE_RE, "[REDACTED_URL]")
+    .replace(EMAIL_REPLACE_RE, "[REDACTED_EMAIL]")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -91,10 +97,10 @@ export function sanitizeAlertPayload(event, { environment = "production", servic
   if (revision !== null && (typeof revision !== "string" || !BOUNDED_TOKEN_RE.test(revision))) {
     fail("invalid_alert_event", "Alert revision is invalid");
   }
-  if (typeof environment !== "string" || !/^[a-z0-9_-]{1,32}$/.test(environment)) {
+  if (typeof environment !== "string" || !ENV_LABEL_RE.test(environment)) {
     fail("invalid_alert_config", "Alert environment label is invalid");
   }
-  if (typeof service !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(service)) {
+  if (typeof service !== "string" || !SERVICE_LABEL_RE.test(service)) {
     fail("invalid_alert_config", "Alert service label is invalid");
   }
 
@@ -113,18 +119,11 @@ export function sanitizeAlertPayload(event, { environment = "production", servic
     message,
   });
 
-  // Final defense-in-depth scan: no URL, email, or secret pattern may survive serialization.
+  // Final defense-in-depth scan using stateless non-global regexes.
   const serialized = JSON.stringify(payload);
-  if (URL_RE.test(serialized) || EMAIL_RE.test(serialized) || SECRET_PATTERN_RE.test(serialized)) {
-    // Reset stateful global regex indices before failing closed.
-    URL_RE.lastIndex = 0;
-    EMAIL_RE.lastIndex = 0;
-    SECRET_PATTERN_RE.lastIndex = 0;
+  if (URI_TEST_RE.test(serialized) || EMAIL_TEST_RE.test(serialized) || SECRET_TEST_RE.test(serialized)) {
     fail("redaction_failed", "Alert payload failed final PII/secret redaction check");
   }
-  URL_RE.lastIndex = 0;
-  EMAIL_RE.lastIndex = 0;
-  SECRET_PATTERN_RE.lastIndex = 0;
 
   return payload;
 }
@@ -175,8 +174,10 @@ async function readBoundedResponseText(response, maxBytes = 16_384) {
       offset += chunk.byteLength;
     }
     return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+  } catch {
+    return "";
   } finally {
-    void reader.cancel().catch(() => undefined);
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
@@ -192,10 +193,11 @@ function extractReceiptId(bodyText, headers) {
         }
       }
     } catch {
-      // Fall back to explicit acknowledgement headers if response body is non-JSON.
+      // Fall back to explicit alert acknowledgement headers if response body is non-JSON.
     }
   }
-  for (const headerName of ["x-alert-receipt-id", "x-delivery-id", "x-request-id"]) {
+  // Only accept explicit alert delivery receipt headers (never generic proxy x-request-id).
+  for (const headerName of ["x-alert-receipt-id", "x-delivery-id"]) {
     const value = headers.get(headerName)?.trim();
     if (value && RECEIPT_ID_RE.test(value)) {
       return value;
@@ -224,6 +226,12 @@ export function createAlertSink({
 } = {}) {
   if (kind !== "webhook" && kind !== "email") {
     fail("invalid_alert_kind", 'Alert sink kind must be "webhook" or "email"');
+  }
+  if (typeof environment !== "string" || !ENV_LABEL_RE.test(environment)) {
+    fail("invalid_alert_config", "Alert environment label must match [a-z0-9_-]{1,32}");
+  }
+  if (typeof service !== "string" || !SERVICE_LABEL_RE.test(service)) {
+    fail("invalid_alert_config", "Alert service label must match [A-Za-z0-9_.-]{1,64}");
   }
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 500 || timeoutMs > 30_000) {
     fail("invalid_alert_config", "Alert sink timeoutMs must be between 500 and 30000");
@@ -273,14 +281,12 @@ export function createAlertSink({
       }
       const receiptId = extractReceiptId(text, response.headers);
       if (!receiptId) {
-        // Never fabricate an acknowledgement when destination omits a verifiable receipt ID.
         return { accepted: false };
       }
       return { accepted: true, id: receiptId };
     };
   }
 
-  // Email alert sink: accepts either an injected approved transport (`sendEmail`) or an HTTPS email relay endpoint.
   if (typeof fromAddress !== "string" || !SIMPLE_EMAIL_RE.test(fromAddress) || PLACEHOLDER_RE.test(fromAddress)) {
     fail("invalid_alert_email", "Email alert sink requires a valid non-placeholder fromAddress");
   }
@@ -289,8 +295,13 @@ export function createAlertSink({
   }
   const safePrefix = redactAlertText(subjectPrefix, 64) || "[leaderboard-alert]";
   const safeRelayUrl = endpointUrl ? validateAlertEndpointUrl(endpointUrl, { allowLoopbackHttp }) : null;
-  if (typeof sendEmail !== "function" && !safeRelayUrl) {
-    fail("invalid_alert_config", "Email alert sink requires either sendEmail transport or HTTPS relay endpointUrl");
+  if (typeof sendEmail !== "function") {
+    if (!safeRelayUrl) {
+      fail("invalid_alert_config", "Email alert sink requires either sendEmail transport or HTTPS relay endpointUrl");
+    }
+    if (typeof fetchImpl !== "function") {
+      fail("invalid_alert_config", "Fetch implementation is required for email relay alert sink");
+    }
   }
 
   return async function deliverEmailAlert(event) {

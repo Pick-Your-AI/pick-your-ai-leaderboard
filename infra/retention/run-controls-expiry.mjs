@@ -33,10 +33,7 @@ function fail(code, message) {
 }
 
 export function buildScheduledReceiptId(cutoffMs) {
-  const iso = new Date(cutoffMs)
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d{3}Z$/, "Z");
+  const iso = new Date(cutoffMs).toISOString().replace(/[-:.]/g, "");
   return `auth-expiry-${iso}`;
 }
 
@@ -46,11 +43,14 @@ export function parseExpiryCliArgs(argv, { env = process.env, now = Date.now } =
     receiptId: null,
     cutoff: null,
     authorized: false,
+    skipIfEmpty: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     if (flag === "--authorize") {
       args.authorized = true;
+    } else if (flag === "--skip-if-empty") {
+      args.skipIfEmpty = true;
     } else if (["--controls-db", "--receipt-id", "--cutoff"].includes(flag)) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) fail("invalid_cli_args", `Missing value for ${flag}`);
@@ -82,7 +82,19 @@ export function parseExpiryCliArgs(argv, { env = process.env, now = Date.now } =
     receiptId: effectiveReceiptId,
     cutoff: effectiveCutoff,
     authorized: args.authorized,
+    skipIfEmpty: args.skipIfEmpty,
   };
+}
+
+function hasExpiredAuthRecords(state, cutoff) {
+  for (const map of [state.sessions ?? {}, state.oauth ?? {}]) {
+    for (const value of Object.values(map)) {
+      if (Number.isSafeInteger(value?.expires) && value.expires >= 0 && value.expires <= cutoff) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -94,6 +106,7 @@ export async function runControlsExpiryJob({
   receiptId,
   cutoff,
   authorized = false,
+  skipIfEmpty = false,
   authorize = null,
   now = Date.now,
 }) {
@@ -102,6 +115,9 @@ export async function runControlsExpiryJob({
   }
   if (!RECEIPT_ID_RE.test(receiptId ?? "")) {
     fail("invalid_receipt_id", "receiptId must match [a-zA-Z0-9_-]{1,128}");
+  }
+  if (!Number.isSafeInteger(cutoff) || cutoff < 0) {
+    fail("invalid_cutoff", "cutoff must be a non-negative integer timestamp");
   }
   assertPrivateDirectoryMode(dirname(controlsDbPath), "controls directory");
   assertPrivateFileMode(controlsDbPath, 0o600, "LEADERBOARD_CONTROLS_DB_PATH");
@@ -122,6 +138,26 @@ export async function runControlsExpiryJob({
             request?.receiptId === receiptId &&
             request?.cutoff === cutoff;
 
+    if (skipIfEmpty) {
+      const approved = await authFn({ operation: "expire_authentication", receiptId, cutoff });
+      if (approved !== true) {
+        throw new Error("authentication_expiry_not_authorized");
+      }
+      const state = store.read();
+      const hasExistingReceipt = Object.hasOwn(state.authenticationExpiryReceipts ?? {}, receiptId);
+      if (!hasExistingReceipt && !hasExpiredAuthRecords(state, cutoff)) {
+        return {
+          schemaVersion: "authentication-expiry/v1",
+          skipped: true,
+          reason: "no_expired_records",
+          receiptId,
+          cutoff,
+          sessions: 0,
+          oauth: 0,
+        };
+      }
+    }
+
     const receipt = await expireControlsAuthentication(store, {
       receiptId,
       cutoff,
@@ -135,6 +171,8 @@ export async function runControlsExpiryJob({
 }
 
 async function main(argv = process.argv.slice(2)) {
+  // Ensure any transient SQLite rollback journal created outside systemd inherits 0600 permissions.
+  process.umask(0o077);
   const args = parseExpiryCliArgs(argv);
   if (!args.authorized) {
     fail("authorization_required", "Pass --authorize to execute scheduled authentication expiry");

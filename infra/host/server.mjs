@@ -366,6 +366,7 @@ export async function createProductionHost({
       now,
     };
 
+    const shutdownAlertFetch = createShutdownAwareFetch(alertFetch, shutdownController.signal);
     const resolvedAlertSink =
       alertSink ??
       (settings.secrets.alertWebhookUrl
@@ -373,8 +374,8 @@ export async function createProductionHost({
             kind: "webhook",
             endpointUrl: settings.secrets.alertWebhookUrl,
             authToken: settings.secrets.alertWebhookToken ?? undefined,
-            environment: env.LEADERBOARD_ENVIRONMENT || "production",
-            fetchImpl: alertFetch,
+            environment: settings.environment,
+            fetchImpl: shutdownAlertFetch,
           })
         : undefined);
 
@@ -419,8 +420,12 @@ export async function createProductionHost({
       now: () => new Date(now()).toISOString(),
     });
 
-    runtime.app.addHook("onResponse", (_request, reply, done) => {
-      publicErrorTracker.record(reply.statusCode);
+    runtime.app.addHook("onResponse", (request, reply, done) => {
+      // Exclude internal /healthz liveness probes so they cannot dilute public API error rates.
+      const pathname = (request.url ?? "").split("?", 1)[0];
+      if (pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
+        publicErrorTracker.record(reply.statusCode);
+      }
       done();
     });
 
@@ -433,11 +438,13 @@ export async function createProductionHost({
     diagnosticsServer = createDiagnosticsServer({
       host: settings.listeners.diagnostics.host,
       port: settings.listeners.diagnostics.port,
+      now,
       getDiagnostics: () =>
         collectRedactedDiagnostics({
           db,
           monitor,
           repositories: settings.hostConfig.pipelineConfig.repositories,
+          scopes: settings.hostConfig.pipelineConfig.scopes,
           publicErrorTracker,
           now,
         }),
@@ -456,8 +463,18 @@ export async function createProductionHost({
           try {
             await runtime.runOnce({ maxPages });
           } catch {
-            // Durable receipts preserve retry state; health reads fail closed without tearing down HTTP listeners.
+            // Durable receipts preserve retry state; alert monitor on top-level cycle outage.
             logError("host: collection cycle completed with error; awaiting next interval");
+            if (!shuttingDown) {
+              void monitor
+                .failure({
+                  source: settings.hostConfig.sourceId,
+                  stage: "collection",
+                  code: "source_unavailable",
+                  traceId: `cycle-${randomUUID().slice(0, 16)}`,
+                })
+                .catch(() => undefined);
+            }
           }
           if (loopController.signal.aborted || shuttingDown) break;
           try {
@@ -485,12 +502,18 @@ export async function createProductionHost({
         if (loopPromise) {
           await loopPromise;
         }
-        if (diagnosticsServer) {
-          await diagnosticsServer.close();
-        }
-        // Await full pipeline + HTTP drain BEFORE touching SQLite or PostgreSQL pools.
+        // Drain pipeline + HTTP listeners and diagnostics server concurrently BEFORE closing SQLite/PG.
         // If runtime.stop() rejects, propagate without closing stores beneath active work.
-        await runtime.stop();
+        const [runtimeResult, diagResult] = await Promise.allSettled([
+          runtime.stop(),
+          diagnosticsServer ? diagnosticsServer.close() : Promise.resolve(),
+        ]);
+        if (runtimeResult.status === "rejected") {
+          throw runtimeResult.reason;
+        }
+        if (diagResult.status === "rejected") {
+          throw diagResult.reason;
+        }
         tokenProvider.invalidateAll();
         controlsStore.close();
         if (pool) {
