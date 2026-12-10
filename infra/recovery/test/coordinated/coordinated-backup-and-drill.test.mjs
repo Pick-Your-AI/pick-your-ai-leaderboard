@@ -324,6 +324,25 @@ test("runCoordinatedBackup captures SQLite online backup + PG dump + real FileCh
   assert.equal(unreconciledEvidence.measurements.withinRtoTarget, null);
   assert.equal(unreconciledEvidence.measurements.sourceReconciliationRequired, true);
   assert.ok(unreconciledEvidence.measurements.restorePhaseMilliseconds >= 0);
+
+  // 7. When retired repos exist (pre-backup 9999) and PG retirement table is absent/unmeasured (retiredRepoIds: null), fail closed!
+  await assert.rejects(
+    () =>
+      runRestoreDrill({
+        backupPath: backupReceipt.filePath,
+        key: loadedKey,
+        expectedDumpSha256: backupReceipt.bundleDumpSha256,
+        observedSourceCutoff: new Date(drillNowMs).toISOString(),
+        now: () => drillNowMs,
+        currentAuthority: {},
+        assertEmptyPostgres: async () => {},
+        denyPostgresReaders: async () => {},
+        restorePostgres: async () => {},
+        applyPostgresRetirements: async () => {},
+        inspectPostgresState: async () => ({ publicRepositoriesCount: 0, retiredRepoIds: null }),
+      }),
+    /Restored state does not match the expected/,
+  );
 });
 
 test("restore-drill PostgreSQL SQL satisfies real repository_access & repository_retirements schema constraints and buildPgEnvFromValidatedUrl keeps credentials off argv", async (t) => {
@@ -396,39 +415,40 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
     /retirement_operation_conflict/,
   );
 
-  // Stale expectedGeneration (< current repository_access.generation = 2) fails closed (retirement_generation_changed)
-  await assert.rejects(
-    () =>
-      db.exec(
-        buildPostgresApplyRetirementSql({
-          repositoryId: 2001,
-          operationId: "retire-2001-stale",
-          policyId: "retention-policy-v1",
-          authorizationId: "owner-retirement-receipt",
-          operatorId: "restore-drill-operator",
-          expectedGeneration: 1,
-        }),
-      ),
-    /retirement_generation_changed/,
-  );
+  // Mismatched expectedGeneration (both lower AND higher than current generation = 2) fails closed
+  for (const wrongGen of [1, 5]) {
+    await assert.rejects(
+      () =>
+        db.exec(
+          buildPostgresApplyRetirementSql({
+            repositoryId: 2001,
+            operationId: `retire-2001-wrong-${wrongGen}`,
+            policyId: "retention-policy-v1",
+            authorizationId: "owner-retirement-receipt",
+            operatorId: "restore-drill-operator",
+            expectedGeneration: wrongGen,
+          }),
+        ),
+      /retirement_generation_changed/,
+    );
+  }
 
-  // Authoritative expectedGeneration >= current generation advances generation cleanly without regressing
+  // Exact matching expectedGeneration === 2 succeeds and increments generation monotonically to 3
   await db.exec(
     buildPostgresApplyRetirementSql({
       repositoryId: 2001,
-      operationId: "retire-2001-authoritative",
+      operationId: "retire-2001-exact",
       policyId: "retention-policy-v1",
       authorizationId: "owner-retirement-receipt",
       operatorId: "restore-drill-operator",
-      expectedGeneration: 5,
-      sourceGeneration: 6,
+      expectedGeneration: 2,
     }),
   );
   const retired2001 = await db.query(
     `SELECT expected_generation, source_generation FROM leaderboard_ingestion.repository_retirements WHERE repository_id = 2001`,
   );
-  assert.equal(Number(retired2001.rows[0].expected_generation), 5);
-  assert.equal(Number(retired2001.rows[0].source_generation), 6);
+  assert.equal(Number(retired2001.rows[0].expected_generation), 2);
+  assert.equal(Number(retired2001.rows[0].source_generation), 3);
 
   // Verify buildPgEnvFromValidatedUrl extracts credentials strictly to PG* env vars
   const pgEnv = buildPgEnvFromValidatedUrl({

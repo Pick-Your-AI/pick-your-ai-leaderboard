@@ -133,17 +133,6 @@ export function validateCurrentAuthorityOverlay(raw) {
         fail("invalid_authority_overlay", "Invalid retired repository expectedGeneration");
       }
     }
-    let sourceGeneration = null;
-    if (entry.sourceGeneration !== undefined && entry.sourceGeneration !== null) {
-      sourceGeneration = Number(entry.sourceGeneration);
-      if (
-        !Number.isSafeInteger(sourceGeneration) ||
-        sourceGeneration < 2 ||
-        (expectedGeneration !== null && sourceGeneration <= expectedGeneration)
-      ) {
-        fail("invalid_authority_overlay", "Invalid retired repository sourceGeneration");
-      }
-    }
     retiredRepositories.push({
       repositoryId,
       operationId,
@@ -151,7 +140,6 @@ export function validateCurrentAuthorityOverlay(raw) {
       authorizationId,
       operatorId,
       ...(expectedGeneration !== null ? { expectedGeneration } : {}),
-      ...(sourceGeneration !== null ? { sourceGeneration } : {}),
     });
   }
   retiredRepositories.sort((a, b) => a.repositoryId - b.repositoryId);
@@ -537,7 +525,9 @@ export async function runRestoreDrill({
         leakedSuppressedClaims,
         resurrectedRetiredCheckpoints,
         activeRetiredRepositories,
-        missingPostgresRetirements: missingPostgresRetirements ?? [],
+        // Fail closed when retired repositories exist but PostgreSQL retirement table state was unmeasured.
+        missingPostgresRetirements:
+          missingPostgresRetirements !== null ? missingPostgresRetirements : sortedRetiredIds.length > 0 ? null : [],
       };
       if (authority.expectedPostgresState !== undefined) {
         inspected.postgresState = pgState;
@@ -739,77 +729,69 @@ export function buildPostgresApplyRetirementSql(retired) {
     retired.expectedGeneration !== undefined && retired.expectedGeneration !== null
       ? Number(retired.expectedGeneration)
       : null;
-  const sourceGen =
-    retired.sourceGeneration !== undefined && retired.sourceGeneration !== null
-      ? Number(retired.sourceGeneration)
-      : null;
   if (expectedGen !== null && (!Number.isSafeInteger(expectedGen) || expectedGen < 1)) {
     fail("invalid_authority_overlay", "Invalid expectedGeneration");
-  }
-  if (sourceGen !== null && (!Number.isSafeInteger(sourceGen) || sourceGen <= (expectedGen ?? 0))) {
-    fail("invalid_authority_overlay", "Invalid sourceGeneration");
   }
   const lit = (v) => `'${String(v).replace(/'/g, "''")}'`;
   return `DO $$
   DECLARE
     cur_gen bigint;
-    exp_gen bigint;
     new_gen bigint;
     prior_row leaderboard_ingestion.repository_retirements%ROWTYPE;
     prior_count integer;
   BEGIN
-    IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
-      SELECT generation INTO cur_gen
-        FROM leaderboard_ingestion.repository_access
-       WHERE repository_id = ${repoId}
-         FOR UPDATE;
-      IF FOUND THEN
-        IF to_regclass('leaderboard_ingestion.repository_retirements') IS NOT NULL THEN
-          SELECT count(*) INTO prior_count
-            FROM leaderboard_ingestion.repository_retirements
-           WHERE repository_id = ${repoId} OR operation_id = ${lit(retired.operationId)};
-          IF prior_count > 1 THEN
-            RAISE EXCEPTION 'retirement_operation_conflict';
-          ELSIF prior_count = 1 THEN
-            SELECT * INTO prior_row
-              FROM leaderboard_ingestion.repository_retirements
-             WHERE repository_id = ${repoId} OR operation_id = ${lit(retired.operationId)};
-            IF prior_row.operation_id <> ${lit(retired.operationId)}
-               OR prior_row.repository_id <> ${repoId}
-               OR prior_row.policy_version <> ${lit(retired.policyId)}
-               OR prior_row.authorization_receipt <> ${lit(retired.authorizationId)}
-               OR prior_row.operator_id <> ${lit(retired.operatorId)} THEN
-              RAISE EXCEPTION 'retirement_operation_conflict';
-            END IF;
-            UPDATE leaderboard_ingestion.repository_access
-               SET state = 'unavailable', checked_at = clock_timestamp()
-             WHERE repository_id = ${repoId} AND state <> 'unavailable';
-            RETURN;
-          END IF;
-        END IF;
-
-        ${
-          expectedGen !== null
-            ? `IF cur_gen > ${expectedGen} THEN
-          RAISE EXCEPTION 'retirement_generation_changed';
-        END IF;
-        exp_gen := ${expectedGen};
-        new_gen := GREATEST(cur_gen + 1, ${sourceGen !== null ? sourceGen : expectedGen + 1});`
-            : `exp_gen := cur_gen;
-        new_gen := cur_gen + 1;`
-        }
-
-        UPDATE leaderboard_ingestion.repository_access
-           SET state = 'unavailable', generation = new_gen, checked_at = clock_timestamp()
-         WHERE repository_id = ${repoId};
-
-        IF to_regclass('leaderboard_ingestion.repository_retirements') IS NOT NULL THEN
-          INSERT INTO leaderboard_ingestion.repository_retirements
-            (operation_id, repository_id, expected_generation, source_generation, policy_version, authorization_receipt, operator_id)
-          VALUES (${lit(retired.operationId)}, ${repoId}, exp_gen, new_gen, ${lit(retired.policyId)}, ${lit(retired.authorizationId)}, ${lit(retired.operatorId)});
-        END IF;
-      END IF;
+    IF to_regclass('leaderboard_ingestion.repository_access') IS NULL THEN
+      RETURN;
     END IF;
+    SELECT generation INTO cur_gen
+      FROM leaderboard_ingestion.repository_access
+     WHERE repository_id = ${repoId}
+       FOR UPDATE;
+    IF NOT FOUND THEN
+      RETURN;
+    END IF;
+    IF to_regclass('leaderboard_ingestion.repository_retirements') IS NULL THEN
+      RAISE EXCEPTION 'repository_retirements_table_missing';
+    END IF;
+
+    SELECT count(*) INTO prior_count
+      FROM leaderboard_ingestion.repository_retirements
+     WHERE repository_id = ${repoId} OR operation_id = ${lit(retired.operationId)};
+    IF prior_count > 1 THEN
+      RAISE EXCEPTION 'retirement_operation_conflict';
+    ELSIF prior_count = 1 THEN
+      SELECT * INTO prior_row
+        FROM leaderboard_ingestion.repository_retirements
+       WHERE repository_id = ${repoId} OR operation_id = ${lit(retired.operationId)};
+      IF prior_row.operation_id <> ${lit(retired.operationId)}
+         OR prior_row.repository_id <> ${repoId}
+         OR prior_row.policy_version <> ${lit(retired.policyId)}
+         OR prior_row.authorization_receipt <> ${lit(retired.authorizationId)}
+         OR prior_row.operator_id <> ${lit(retired.operatorId)} THEN
+        RAISE EXCEPTION 'retirement_operation_conflict';
+      END IF;
+      UPDATE leaderboard_ingestion.repository_access
+         SET state = 'unavailable', checked_at = clock_timestamp()
+       WHERE repository_id = ${repoId} AND state <> 'unavailable';
+      RETURN;
+    END IF;
+
+    ${
+      expectedGen !== null
+        ? `IF cur_gen <> ${expectedGen} THEN
+      RAISE EXCEPTION 'retirement_generation_changed';
+    END IF;`
+        : ""
+    }
+
+    new_gen := cur_gen + 1;
+    UPDATE leaderboard_ingestion.repository_access
+       SET state = 'unavailable', generation = new_gen, checked_at = clock_timestamp()
+     WHERE repository_id = ${repoId};
+
+    INSERT INTO leaderboard_ingestion.repository_retirements
+      (operation_id, repository_id, expected_generation, source_generation, policy_version, authorization_receipt, operator_id)
+    VALUES (${lit(retired.operationId)}, ${repoId}, cur_gen, new_gen, ${lit(retired.policyId)}, ${lit(retired.authorizationId)}, ${lit(retired.operatorId)});
   END $$;`;
 }
 
@@ -870,15 +852,16 @@ async function main(argv = process.argv.slice(2)) {
         args: [
           "-At",
           "-c",
-          `SELECT CASE WHEN to_regclass('leaderboard_ingestion.repository_retirements') IS NULL THEN '[]'
+          `SELECT CASE WHEN to_regclass('leaderboard_ingestion.repository_retirements') IS NULL THEN 'null'
                        ELSE (SELECT COALESCE(json_agg(repository_id ORDER BY repository_id), '[]'::json)::text
                                FROM leaderboard_ingestion.repository_retirements)
                   END`,
         ],
       });
+      const parsedRetired = retiredJson ? JSON.parse(retiredJson) : null;
       return {
         publicRepositoriesCount: Number(publicCount),
-        retiredRepoIds: JSON.parse(retiredJson || "[]").map(Number),
+        retiredRepoIds: Array.isArray(parsedRetired) ? parsedRetired.map(Number) : null,
       };
     },
   });
