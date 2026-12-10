@@ -1166,7 +1166,7 @@ export function RemoteApp() {
           <section className="notice notice-info" role="alert">
             <h2>{failureTitle(missing)}</h2>
             <FailureDetail error={missing} />
-            <button type="button" className="button" onClick={refresh} disabled={checking}>
+            <button type="button" className="button" onClick={refresh}>
               Try again
             </button>
           </section>
@@ -1190,7 +1190,7 @@ export function RemoteApp() {
           </details>
         )}
         <label>
-          Display timezone
+          Display timezone{" "}
           <select
             value={selected.timeZone ?? "UTC"}
             onChange={(event) => {

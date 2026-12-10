@@ -43,18 +43,19 @@ the upload. The pinned
 the artifact ID and archive digest in the run.
 
 An older Runtime run may finish after a newer one. Both may retain independently
-named candidates. Completion order selects no deployment, and there is no mutable
+named candidates. Completion order alone selects no deployment, and there is no mutable
 `latest` artifact, shared cancellation group, deployment-branch push or overwrite.
-A release receiver (such as the manual
+A release receiver (such as the
 [static deploy workflow](../.github/workflows/deploy-static.yml)) must select
 and verify the exact source, artifact and appropriate run evidence; it must not
-choose whichever run finished last.
+choose whichever run finished last. The static deploy workflow runs after each
+successful preparation and skips a build that is not newer than the live release.
 
 ## Hosting and release handoff
 
 This workflow has read-only repository permissions and publishes no Git branch
 or hosted site. Static frontend deployment to GoDaddy cPanel hosting is handled
-separately through the manual workflow in
+separately through the workflow in
 [`.github/workflows/deploy-static.yml`](../.github/workflows/deploy-static.yml)
 and documented in [DEPLOYMENT.md](DEPLOYMENT.md), with `deploy/.htaccess`
 returning `404` for `/api/*`, `/controls/*`, and `/webhooks/*` if hit directly
@@ -67,7 +68,8 @@ The selected gateway and protected host still need implementation and staging
 verification under #48. Deployment additionally requires the exact environment,
 enabled-capability manifest, accepted rollback target, receiving authority and
 evidence specified by the [release policy](release-decision.md) and
-[release manifest](../planning/release-manifest.json). Automatic production
-publication remains disabled until that transition is accepted. Retaining this
+[release manifest](../planning/release-manifest.json). Automatic backend
+publication remains disabled until that transition is accepted; the static
+frontend publishes each checked `main` build as a pre-launch preview. Retaining this
 candidate supplies no host, source activation, operator acknowledgement,
 anonymous API readback or public-release acceptance.
