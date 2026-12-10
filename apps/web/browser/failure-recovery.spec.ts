@@ -318,3 +318,25 @@ test("an initially missing pinned snapshot has no invented data or previous rece
     await api.close();
   }
 });
+
+test("Retry keeps keyboard focus while a repeated failure is rechecked", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/v1/**", async (route) => {
+    reads += 1;
+    await route.fulfill({ status: 503, json: { error: "public_read_unavailable" } });
+  });
+  await page.goto("/contributors?ui=api");
+  const retry = page.getByRole("alert").getByRole("button", { name: "Retry this selection", exact: true });
+  await retry.focus();
+  const before = reads;
+  await page.keyboard.press("Enter");
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  await expect(page.getByText("Rechecking…")).toHaveCount(0);
+  await expect(retry).toBeFocused();
+  // The scheduled recheck must not take focus either.
+  const scheduled = reads;
+  await page.clock.runFor(20_000);
+  await expect.poll(() => reads).toBeGreaterThan(scheduled);
+  await expect(page.getByText("Rechecking…")).toHaveCount(0);
+  await expect(retry).toBeFocused();
+});

@@ -242,7 +242,7 @@ export function ContributorRecognition({
           <li key={metric}>
             <a href={cardHref(base, selected, snapshotId, actorId, metric)}>Open archived {metric} card</a>
             {" · "}
-            <a href={cardImageHref(base, selected, snapshotId, actorId, metric)}>Open {metric} SVG image</a>
+            <a href={cardImageHref(base, selected, snapshotId, actorId, metric)}>Open {metric} SVG image</a>{" "}
             <label>
               README Markdown for {metric}
               <textarea
