@@ -2,6 +2,8 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { applyThemePreference, readThemePreference } from "./lib/theme.ts";
 import { prototypeNavigation } from "./lib/prototype-url.ts";
+import "./styles/brand/fonts.css";
+import "./styles/brand/tokens.css";
 import "./styles/tokens.css";
 import "./styles/app.css";
 

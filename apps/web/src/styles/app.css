@@ -138,15 +138,27 @@ ol {
 }
 .wordmark {
   color: var(--color-text);
+  font-family: var(--font-display);
+  letter-spacing: var(--letter-spacing-tight);
   font-weight: 700;
   text-decoration: none;
   white-space: nowrap;
 }
 .wordmark-mark {
-  color: var(--color-brand);
+  display: inline-flex;
+  vertical-align: -0.35em;
+  margin-right: var(--space-1);
+}
+.wordmark-mark svg {
+  display: block;
+  width: 1.5em;
+  height: 1.5em;
+}
+.wordmark-accent {
+  color: var(--color-accent);
 }
 .wordmark-product {
-  color: var(--color-brand);
+  color: var(--color-text-muted);
   font-weight: 600;
 }
 .app-header nav {
@@ -170,7 +182,7 @@ ol {
   border-bottom: 3px solid transparent;
 }
 .app-header nav a[aria-current="page"] {
-  border-bottom-color: var(--color-brand);
+  border-bottom-color: var(--color-accent);
   font-weight: 600;
 }
 .theme-toggle {
@@ -249,9 +261,9 @@ fieldset {
   border-radius: var(--radius);
   cursor: pointer;
   text-decoration: none;
-  background: var(--color-brand);
-  color: var(--color-on-brand);
-  border: 1px solid var(--color-brand);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  border: 1px solid var(--color-accent);
 }
 .button-ghost {
   background: transparent;
@@ -282,7 +294,7 @@ fieldset {
   width: 20px;
   height: 20px;
   margin: 0;
-  accent-color: var(--color-brand);
+  accent-color: var(--color-accent);
   flex: none;
 }
 .segmented {
@@ -321,9 +333,9 @@ fieldset {
   cursor: pointer;
 }
 .chip[aria-pressed="true"] {
-  background: var(--color-brand);
-  color: var(--color-on-brand);
-  border-color: var(--color-brand);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  border-color: var(--color-accent);
 }
 .chip[aria-pressed="true"]::before {
   content: "✓ ";
@@ -452,7 +464,7 @@ fieldset {
   height: 16px;
   border-radius: 50%;
   border: 2px solid var(--color-border);
-  border-top-color: var(--color-brand);
+  border-top-color: var(--color-accent);
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin {
@@ -845,7 +857,7 @@ tbody th {
   flex-direction: column;
   background: var(--color-surface);
   border-left: 1px solid var(--color-border-strong);
-  box-shadow: -8px 0 32px rgb(2 6 23 / 0.18);
+  box-shadow: -8px 0 32px rgb(0 0 0 / 0.18);
 }
 .drawer-header {
   display: flex;
@@ -872,7 +884,7 @@ tbody th {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(2 6 23 / 0.5);
+  background: rgb(0 0 0 / 0.5);
   z-index: 40;
 }
 @media (max-width: 1023px) {
@@ -922,7 +934,7 @@ tbody th {
 }
 .wall-brand {
   font-weight: 700;
-  color: var(--color-brand);
+  color: var(--color-accent);
   margin: 0;
 }
 .wall-scope {

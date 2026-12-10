@@ -49,6 +49,7 @@ import { PublishedWindowPicker } from "./PublishedWindows.tsx";
 import { windowStartHref } from "./published-windows.ts";
 import { TimeZoneOptions, WindowBounds } from "../components/DisplayTimeZone.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
+import { BrandMark } from "../components/BrandMark.tsx";
 import {
   discoverMetrics,
   isCatalogPath,
@@ -466,7 +467,7 @@ export function RemoteApp() {
   urlRef.current = url;
   const proofOpener = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    document.title = `${title(url.pathname)} · PickYour.AI Credits`;
+    document.title = `${title(url.pathname)} · Pick Your AI Credits`;
   }, [url.pathname]);
   const [state, setState] = useState<State>({ status: "loading" });
   const [overviewActivity, setOverviewActivity] = useState<OverviewActivityState>({ status: "loading" });
@@ -1114,10 +1115,14 @@ export function RemoteApp() {
         <div className="header-inner">
           {startHref ? (
             <a data-window-entry href={startHref} className="wordmark">
-              PickYour.AI Credits
+              <BrandMark />
+              Pick Your <span className="wordmark-accent">AI</span> Credits
             </a>
           ) : (
-            <span className="wordmark">PickYour.AI Credits</span>
+            <span className="wordmark">
+              <BrandMark />
+              Pick Your <span className="wordmark-accent">AI</span> Credits
+            </span>
           )}
           <nav aria-label="Primary">
             <ul>

@@ -5,6 +5,7 @@ import { getLeadMetrics } from "@pick-your-ai/metrics";
 import { PublicScopeProvenance } from "./PublicScope.tsx";
 import { WindowBounds } from "../components/DisplayTimeZone.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
+import { BrandMark } from "../components/BrandMark.tsx";
 import {
   apiBase,
   catalog,
@@ -86,7 +87,7 @@ export function RemoteWall() {
     }
   }, []);
   useEffect(() => {
-    document.title = "Public live wall · PickYour.AI Credits";
+    document.title = "Public live wall · Pick Your AI Credits";
   }, []);
   if (parsed.error)
     return (
@@ -154,7 +155,8 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
       <header className="app-header">
         <div className="header-inner">
           <a className="wordmark" href={uiHref("/", selected)}>
-            PickYour.AI Credits
+            <BrandMark />
+            Pick Your <span className="wordmark-accent">AI</span> Credits
           </a>
         </div>
       </header>
@@ -474,7 +476,8 @@ function WallDisplay({
       <div className="api-wall-frame">
         <header className="api-wall-header">
           <a className="wall-brand" href={uiHref("/", selected)}>
-            PickYour.AI Credits
+            <BrandMark />
+            Pick Your <span className="wordmark-accent">AI</span> Credits
           </a>
           <p
             className={`api-wall-health ${error || frame?.health.status === "stale_or_degraded" ? "notice-error" : "notice-info"}`}

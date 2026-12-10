@@ -189,7 +189,7 @@ test("new entry resolves confirmed last 30 days before any reader and overrides 
     expectScope(board, expected.scope);
     expect(board.searchParams.get("snapshot")).toBe(expected.snapshotId);
     expect(board.searchParams.has("tz")).toBe(false);
-    const brand = page.getByRole("link", { name: "PickYour.AI Credits", exact: true });
+    const brand = page.getByRole("link", { name: "Pick Your AI Credits", exact: true });
     expect(new URL((await brand.getAttribute("href"))!, page.url()).pathname).toBe("/start");
     await expect(brand).not.toHaveAttribute("data-api-nav");
     await expect(
@@ -266,7 +266,7 @@ test("ordinary undated links stay unchanged and all seven presets retain exact c
       },
       { times: 1 },
     );
-    await page.getByRole("link", { name: "PickYour.AI Credits", exact: true }).click();
+    await page.getByRole("link", { name: "Pick Your AI Credits", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Browse public contribution evidence", exact: true })).toBeVisible();
     expect(entryDocuments).toBe(1);
     await expect.poll(() => api.calls.length).toBeGreaterThan(0);
