@@ -370,7 +370,11 @@ function Filters({
             if (selected.department) params.set("department", selected.department);
           }
           params.set("ui", "api");
-          navigate(`${path}?${params}`);
+          // A metric page names its metric in the path, so an edited metric moves to that metric's page.
+          const metric = params.get("metric");
+          const metricPage = isCatalogPath(path) ? null : /^\/(leaderboards|methodology)\/[^/]+$/.exec(path);
+          const target = metricPage && metric ? `/${metricPage[1]}/${encodeURIComponent(metric)}` : path;
+          navigate(`${target}?${params}`);
         }}
       >
         <p>
@@ -637,8 +641,12 @@ export function RemoteApp() {
           : liveParameters(base, selected).toString();
       return { selected, base, liveScope, error: null };
     } catch (error) {
+      // Keep the path's own metric, or every link back to this page would conflict with it.
+      const metric = isCatalogPath(url.pathname)
+        ? null
+        : /^\/(?:leaderboards|methodology)\/([A-Za-z0-9_.:-]{1,200})$/.exec(url.pathname);
       return {
-        selected: fallback,
+        selected: metric ? { ...fallback, metric: metric[1]! } : fallback,
         base: "",
         liveScope: null,
         error: error instanceof ReadFailure ? error : new ReadFailure(400, "invalid_selection"),
@@ -1645,7 +1653,22 @@ export function RemoteApp() {
               <p>
                 The public read API does not supply this workflow. No correction or private request is submitted here.
               </p>
-              {url.pathname === "/corrections" && <ControlsEntry />}
+              {url.pathname === "/corrections" && (
+                <>
+                  <ControlsEntry />
+                  <ContributionPolicies />
+                  <p>
+                    To report an error in a public result, use the{" "}
+                    <a
+                      href="https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/new?template=contribution_correction.yml"
+                      rel="noreferrer"
+                    >
+                      public correction form on GitHub
+                    </a>
+                    . Reports there are public, so leave out private details.
+                  </p>
+                </>
+              )}
             </section>
           )}
         </div>
