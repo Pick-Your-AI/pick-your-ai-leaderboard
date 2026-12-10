@@ -1232,7 +1232,7 @@ export function RemoteApp() {
             {state.error.status === 429 && <p>Wait before retrying this selection.</p>}
             {previousSnapshot && <LastVerifiedSnapshot value={previousSnapshot} />}
             <p>No fixture data or stored personal content is shown after this failure.</p>
-            <button type="button" className="button" onClick={refresh} disabled={checking}>
+            <button type="button" className="button" onClick={refresh}>
               Retry this selection
             </button>{" "}
             {link(url.pathname, "Restart from the current publication", { snapshot: null, cursor: null })}
