@@ -213,7 +213,7 @@ function WallPage({
       <SyntheticDataBanner />
       <div className="wall-frame">
         <header className="wall-header">
-          <p className="wall-brand">PickYour.AI Credits</p>
+          <p className="wall-brand">Pick Your AI Credits</p>
           {snapshotView && <FreshnessIndicator view={snapshotView} compact />}
           <p className="wall-scope">
             {content.kind !== "error" && content.data.window.label} ·{" "}
