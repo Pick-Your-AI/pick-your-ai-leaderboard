@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { validateProductionDatabaseUrl } from "../db/migrate-production.mjs";
+import { validateAlertEndpointUrl } from "../observability/alert-sink.mjs";
 import { validateReconciliationPolicy } from "../../apps/pipeline/src/reconciliation-plan.mjs";
 import { publicScopeFromTemplate, validatePublicationPeriods } from "../../apps/pipeline/src/publication-windows.mjs";
 
@@ -521,6 +522,36 @@ export function parseHostConfig(raw, { contracts, metrics }) {
     fail("invalid_collection_options", "config.collection.maxPages must be an integer between 1 and 1000");
   }
 
+  const observabilityRaw = raw.observability ?? {};
+  if (!observabilityRaw || typeof observabilityRaw !== "object" || Array.isArray(observabilityRaw)) {
+    fail("invalid_observability_options", "config.observability must be an object");
+  }
+  const freshnessBudgetMs = observabilityRaw.freshnessBudgetMs ?? 300_000;
+  const alertCooldownMs = observabilityRaw.alertCooldownMs ?? 300_000;
+  const retentionMs = observabilityRaw.retentionMs ?? 86_400_000;
+  const maximumEntries = observabilityRaw.maximumEntries ?? 1_000;
+  if (!Number.isSafeInteger(freshnessBudgetMs) || freshnessBudgetMs < 1_000 || freshnessBudgetMs > 86_400_000) {
+    fail(
+      "invalid_observability_options",
+      "config.observability.freshnessBudgetMs must be an integer between 1000 and 86400000",
+    );
+  }
+  if (!Number.isSafeInteger(alertCooldownMs) || alertCooldownMs < 1_000 || alertCooldownMs > 86_400_000) {
+    fail(
+      "invalid_observability_options",
+      "config.observability.alertCooldownMs must be an integer between 1000 and 86400000",
+    );
+  }
+  if (!Number.isSafeInteger(retentionMs) || retentionMs < alertCooldownMs || retentionMs > 7 * 86_400_000) {
+    fail(
+      "invalid_observability_options",
+      "config.observability.retentionMs must cover alertCooldownMs and stay within 7 days",
+    );
+  }
+  if (!Number.isSafeInteger(maximumEntries) || maximumEntries < 1 || maximumEntries > 10_000) {
+    fail("invalid_observability_options", "config.observability.maximumEntries must be between 1 and 10000");
+  }
+
   const pipelineConfig = {
     version,
     organization,
@@ -548,6 +579,12 @@ export function parseHostConfig(raw, { contracts, metrics }) {
     collection: Object.freeze({
       intervalMs,
       maxPages,
+    }),
+    observability: Object.freeze({
+      freshnessBudgetMs,
+      alertCooldownMs,
+      retentionMs,
+      maximumEntries,
     }),
   });
 }
@@ -612,15 +649,46 @@ export function loadHostRuntimeSettings({
       host: parseLoopbackHost(env.LEADERBOARD_WEBHOOK_HOST, "127.0.0.1", "LEADERBOARD_WEBHOOK_HOST"),
       port: parsePort(env.LEADERBOARD_WEBHOOK_PORT, 3003, allowEphemeralPorts, "LEADERBOARD_WEBHOOK_PORT"),
     }),
+    diagnostics: Object.freeze({
+      host: parseLoopbackHost(env.LEADERBOARD_DIAGNOSTICS_HOST, "127.0.0.1", "LEADERBOARD_DIAGNOSTICS_HOST"),
+      port: parsePort(
+        env.LEADERBOARD_DIAGNOSTICS_PORT,
+        allowEphemeralPorts ? 0 : 3004,
+        allowEphemeralPorts,
+        "LEADERBOARD_DIAGNOSTICS_PORT",
+      ),
+    }),
   });
   const seenEndpoints = new Set();
-  for (const listener of [listeners.public, listeners.controls, listeners.webhook]) {
+  for (const listener of [listeners.public, listeners.controls, listeners.webhook, listeners.diagnostics]) {
     if (listener.port === 0 && allowEphemeralPorts) continue;
     const key = `${listener.host}:${listener.port}`;
     if (seenEndpoints.has(key)) {
-      fail("duplicate_listener_endpoint", "public, controls, and webhook listeners must bind distinct loopback ports");
+      fail(
+        "duplicate_listener_endpoint",
+        "public, controls, webhook, and diagnostics listeners must bind distinct loopback ports",
+      );
     }
     seenEndpoints.add(key);
+  }
+
+  // Optional approved HTTP alert webhook destination (validated strictly to HTTPS when present)
+  let alertWebhookUrl = null;
+  let alertWebhookToken = null;
+  if (env.LEADERBOARD_ALERT_WEBHOOK_URL && env.LEADERBOARD_ALERT_WEBHOOK_URL.trim() !== "") {
+    try {
+      alertWebhookUrl = validateAlertEndpointUrl(env.LEADERBOARD_ALERT_WEBHOOK_URL.trim());
+    } catch {
+      fail("invalid_alert_endpoint", "LEADERBOARD_ALERT_WEBHOOK_URL must be a valid non-placeholder HTTPS URL");
+    }
+    if (env.LEADERBOARD_ALERT_WEBHOOK_TOKEN && env.LEADERBOARD_ALERT_WEBHOOK_TOKEN.trim() !== "") {
+      alertWebhookToken = assertSecretString(
+        env.LEADERBOARD_ALERT_WEBHOOK_TOKEN,
+        16,
+        "invalid_alert_token",
+        "LEADERBOARD_ALERT_WEBHOOK_TOKEN",
+      );
+    }
   }
 
   // Cryptographic secrets & GitHub App/OAuth credentials (strict fail-closed)
@@ -701,6 +769,8 @@ export function loadHostRuntimeSettings({
       githubAppPrivateKey,
       oauthClientId,
       oauthClientSecret,
+      alertWebhookUrl,
+      alertWebhookToken,
     }),
   });
 }

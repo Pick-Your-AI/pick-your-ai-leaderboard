@@ -551,11 +551,16 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
     });
   };
 
+  const deliveredAlerts = [];
   const host = await createProductionHost({
     env: fixture.env,
     db,
     githubFetch: mockedGithubFetch,
     oauthFetch: async () => new Response("{}", { status: 200 }),
+    alertSink: async (event) => {
+      deliveredAlerts.push(event);
+      return { accepted: true, id: `host-alert-${deliveredAlerts.length}` };
+    },
     startCollector: false,
     allowEphemeralPorts: true,
     log: () => {},
@@ -565,13 +570,15 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
     await host.stop();
   });
 
-  // Verify all three servers bound strictly on loopback 127.0.0.1
+  // Verify all four servers (public, controls, webhook, internal diagnostics) bound strictly on loopback 127.0.0.1
   assert.equal(host.addresses.public.address, "127.0.0.1");
   assert.equal(host.addresses.controls.address, "127.0.0.1");
   assert.equal(host.addresses.webhook.address, "127.0.0.1");
+  assert.equal(host.addresses.diagnostics.address, "127.0.0.1");
   assert.ok(host.addresses.public.port > 0);
   assert.ok(host.addresses.controls.port > 0);
   assert.ok(host.addresses.webhook.port > 0);
+  assert.ok(host.addresses.diagnostics.port > 0);
 
   // Execute one bounded collection + publication cycle using the live RS256 token provider
   const cycle = await host.runtime.runOnce({ maxPages: 10 });
@@ -689,6 +696,27 @@ test("createProductionHost wires JWT auth, all three loopback servers, live /api
     body: webhookPayload,
   });
   assert.equal(whGoodSig.status, 202);
+
+  // 4b. Internal loopback diagnostics endpoint exposes live queue/repo/error-rate metrics & wired OperationalMonitor
+  const diagBase = `http://127.0.0.1:${host.addresses.diagnostics.port}`;
+  const diagHealthRes = await fetch(`${diagBase}/internal/health`);
+  assert.equal(diagHealthRes.status, 200);
+  const diagMetricsRes = await fetch(`${diagBase}/internal/metrics`);
+  assert.equal(diagMetricsRes.status, 200);
+  const diagMetrics = await diagMetricsRes.json();
+  assert.ok(diagMetrics.publicHttp.totalRequests >= 4);
+  assert.equal(diagMetrics.repositories.length, 1);
+  assert.equal(diagMetrics.repositories[0].repositoryId, 2001);
+  assert.equal(diagMetrics.monitor.freshnessBudgetMs, 300_000);
+
+  const alertReceipt = await host.monitor.failure({
+    source: "repository:2001",
+    stage: "collection",
+    code: "source_unavailable",
+    traceId: "host-diag-trace-1",
+  });
+  assert.equal(alertReceipt.state, "delivered");
+  assert.equal(deliveredAlerts.length, 1);
 
   // 5. Verify graceful drain order & concurrent stop() coalescing: runtime.stop() finishes BEFORE controlsStore.close(), closed ONCE
   const events = [];

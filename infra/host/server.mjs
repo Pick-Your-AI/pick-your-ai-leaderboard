@@ -24,6 +24,13 @@ import {
 } from "../../apps/pipeline/src/index.mjs";
 import { githubOAuthProvider } from "../../apps/controls/src/github.mjs";
 import { ControlError } from "../../apps/controls/src/store.mjs";
+import { OperationalMonitor } from "../observability/monitor.mjs";
+import { createAlertSink } from "../observability/alert-sink.mjs";
+import {
+  PublicErrorRateTracker,
+  collectRedactedDiagnostics,
+  createDiagnosticsServer,
+} from "../observability/diagnostics.mjs";
 import { loadHostRuntimeSettings } from "./host-config.mjs";
 
 const SOURCE_RECEIPT_TTL_MS = 300_000;
@@ -171,6 +178,8 @@ export async function createProductionHost({
   db: injectedDb = null,
   githubFetch = globalThis.fetch,
   oauthFetch = globalThis.fetch,
+  alertFetch = globalThis.fetch,
+  alertSink = undefined,
   startCollector = true,
   allowEphemeralPorts = false,
   now = Date.now,
@@ -188,6 +197,7 @@ export async function createProductionHost({
   let pool = null;
   let controlsStore = null;
   let runtime = null;
+  let diagnosticsServer = null;
   let tokenProvider = null;
   let shuttingDown = false;
   let loopController = null;
@@ -198,6 +208,11 @@ export async function createProductionHost({
   const cleanupOnStartupFailure = async () => {
     shuttingDown = true;
     shutdownController.abort();
+    try {
+      if (diagnosticsServer) await diagnosticsServer.close();
+    } catch {
+      // Best-effort cleanup on failed startup only.
+    }
     try {
       if (runtime) await runtime.stop();
     } catch {
@@ -351,6 +366,32 @@ export async function createProductionHost({
       now,
     };
 
+    const resolvedAlertSink =
+      alertSink ??
+      (settings.secrets.alertWebhookUrl
+        ? createAlertSink({
+            kind: "webhook",
+            endpointUrl: settings.secrets.alertWebhookUrl,
+            authToken: settings.secrets.alertWebhookToken ?? undefined,
+            environment: env.LEADERBOARD_ENVIRONMENT || "production",
+            fetchImpl: alertFetch,
+          })
+        : undefined);
+
+    const monitor = new OperationalMonitor({
+      now,
+      freshnessBudgetMs: settings.hostConfig.observability.freshnessBudgetMs,
+      alertCooldownMs: settings.hostConfig.observability.alertCooldownMs,
+      retentionMs: settings.hostConfig.observability.retentionMs,
+      maximumEntries: settings.hostConfig.observability.maximumEntries,
+      sink: resolvedAlertSink,
+    });
+
+    const publicErrorTracker = new PublicErrorRateTracker({
+      windowMs: settings.hostConfig.observability.freshnessBudgetMs,
+      now,
+    });
+
     // Keep createPipeline's built-in defaultSource (and its assertRunConfiguration-guarded probeRepository)
     // active so comments/content-edit inventories, onUnavailable, and useRestSnapshotRevisions stay wired.
     runtime = await createPipeline({
@@ -366,6 +407,7 @@ export async function createProductionHost({
       controlsAuthentication,
       configurationAuthorityEpoch,
       policyComparisonAuthorityCurrent,
+      monitor,
       verifyConfiguration: async (candidate) => {
         if (shuttingDown) return false;
         if (!candidate || candidate.approvalReceipt !== expectedApprovalReceipt) return false;
@@ -377,11 +419,34 @@ export async function createProductionHost({
       now: () => new Date(now()).toISOString(),
     });
 
-    const addresses = await runtime.start({
+    runtime.app.addHook("onResponse", (_request, reply, done) => {
+      publicErrorTracker.record(reply.statusCode);
+      done();
+    });
+
+    const pipelineAddresses = await runtime.start({
       public: { ...settings.listeners.public },
       controls: { ...settings.listeners.controls },
       webhook: { ...settings.listeners.webhook },
     });
+
+    diagnosticsServer = createDiagnosticsServer({
+      host: settings.listeners.diagnostics.host,
+      port: settings.listeners.diagnostics.port,
+      getDiagnostics: () =>
+        collectRedactedDiagnostics({
+          db,
+          monitor,
+          repositories: settings.hostConfig.pipelineConfig.repositories,
+          publicErrorTracker,
+          now,
+        }),
+    });
+    const diagnosticsAddress = await diagnosticsServer.listen();
+    const addresses = {
+      ...pipelineAddresses,
+      diagnostics: diagnosticsAddress,
+    };
 
     if (startCollector) {
       loopController = new AbortController();
@@ -407,7 +472,8 @@ export async function createProductionHost({
     log(
       `host: listening (public=${addresses.public.address}:${addresses.public.port}, ` +
         `controls=${addresses.controls.address}:${addresses.controls.port}, ` +
-        `webhook=${addresses.webhook.address}:${addresses.webhook.port})`,
+        `webhook=${addresses.webhook.address}:${addresses.webhook.port}, ` +
+        `diagnostics=${addresses.diagnostics.address}:${addresses.diagnostics.port})`,
     );
 
     function stop() {
@@ -418,6 +484,9 @@ export async function createProductionHost({
         shutdownController.abort();
         if (loopPromise) {
           await loopPromise;
+        }
+        if (diagnosticsServer) {
+          await diagnosticsServer.close();
         }
         // Await full pipeline + HTTP drain BEFORE touching SQLite or PostgreSQL pools.
         // If runtime.stop() rejects, propagate without closing stores beneath active work.
@@ -434,6 +503,8 @@ export async function createProductionHost({
 
     return {
       runtime,
+      monitor,
+      publicErrorTracker,
       addresses,
       settings,
       controlsStore,

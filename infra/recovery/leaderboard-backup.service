@@ -1,0 +1,41 @@
+# Coordinated encrypted backup oneshot unit for Pick Your AI Leaderboard (issue #103).
+# Install at: /etc/systemd/system/leaderboard-backup.service
+#
+# Security isolation:
+#   - Runs separately from User=leaderboard so /etc/leaderboard/backup/backup-key.bin (0600 root:root)
+#     and /etc/leaderboard/backup/backup.env (0600 root:root) remain strictly inaccessible to the
+#     network-facing Node.js 24 production service.
+#   - Uses SQLite's online backup API (node:sqlite backup()), never raw file copy.
+
+[Unit]
+Description=Pick Your AI Leaderboard Coordinated Encrypted Backup
+Documentation=https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/blob/main/docs/OPERATIONS_PLAN.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/leaderboard/current
+EnvironmentFile=/etc/leaderboard/backup/backup.env
+ExecStart=/bin/sh -c 'rel=$(readlink -f /opt/leaderboard/current) && exec /usr/bin/node "$rel/infra/recovery/run-coordinated-backup.mjs" --prune-expired'
+
+TimeoutStartSec=30m
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/leaderboard/controls /var/lib/leaderboard/checkpoints /var/lib/leaderboard/checkpoint-authority /etc/leaderboard
+ReadWritePaths=/var/lib/leaderboard/backups
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=leaderboard-backup

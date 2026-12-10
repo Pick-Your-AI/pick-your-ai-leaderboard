@@ -1,0 +1,14 @@
+# Recurring 15-minute timer to prune expired OAuth handshakes and browser sessions.
+# Install at: /etc/systemd/system/leaderboard-auth-expiry.timer
+
+[Unit]
+Description=Every-15-Minute Controls Authentication Expiry Timer for Pick Your AI Leaderboard
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=60s
+Persistent=true
+Unit=leaderboard-auth-expiry.service
+
+[Install]
+WantedBy=timers.target
