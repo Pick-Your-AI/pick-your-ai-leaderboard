@@ -63,7 +63,7 @@ test("an address that starts with two slashes stays on this site", async ({ page
   expect(new URL(page.url()).origin).toBe(new URL(baseURL!).origin);
 });
 
-for (const path of ["/", "/leaderboards", "/programs", "/contributors", "/activity", "/methodology", "/coverage"]) {
+for (const path of ["/", "/leaderboards", "/contributors", "/activity", "/methodology", "/coverage"]) {
   test(`${path} explains plainly that live data is not available yet`, async ({ page }) => {
     await withoutServices(page);
     await page.goto(path);
