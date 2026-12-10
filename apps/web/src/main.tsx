@@ -9,6 +9,11 @@ import "./styles/app.css";
 
 applyThemePreference(readThemePreference());
 
+// "/coverage/" and "/coverage" are one page. Readers match the form without the slash.
+const path = location.pathname.replace(/\/+$/, "") || "/";
+if (path !== location.pathname)
+  history.replaceState(history.state, "", `${location.origin}${path}${location.search}${location.hash}`);
+
 const root = createRoot(document.getElementById("root")!);
 let mode = new URLSearchParams(location.search).get("ui");
 try {
@@ -17,7 +22,7 @@ try {
 } catch {
   mode ??= import.meta.env.VITE_UI_MODE;
 }
-if (["/account", "/admin"].includes(location.pathname.replace(/\/+$/, ""))) {
+if (["/account", "/admin"].includes(location.pathname)) {
   void import("./controls/App.tsx").then(({ ControlsApp }) => root.render(<ControlsApp />));
 } else if (location.pathname === "/start") {
   // New-entry discovery runs before any snapshot reader or persisted prototype mode.
@@ -29,9 +34,9 @@ if (["/account", "/admin"].includes(location.pathname.replace(/\/+$/, ""))) {
     ),
   );
 } else if (mode === "prototype") {
-  const path = `${location.pathname}${location.search}${location.hash}`;
-  const { href } = prototypeNavigation(path);
-  if (href !== path) history.replaceState(history.state, "", href);
+  const current = `${location.pathname}${location.search}${location.hash}`;
+  const { href } = prototypeNavigation(current);
+  if (href !== current) history.replaceState(history.state, "", href);
   // Fixture modules are loaded only after the reader explicitly selects them.
   void Promise.all([import("./App.tsx"), import("./lib/router.tsx")]).then(([{ App }, { RouterProvider }]) =>
     root.render(

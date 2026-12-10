@@ -48,8 +48,11 @@ import { BoardTable } from "./BoardTable.tsx";
 import { PublishedWindowPicker } from "./PublishedWindows.tsx";
 import { windowStartHref } from "./published-windows.ts";
 import { TimeZoneOptions, WindowBounds } from "../components/DisplayTimeZone.tsx";
+import { FailureDetail } from "./FailureDetail.tsx";
+import { failureTitle, liveDataMissing } from "./failure.ts";
+import { NotFound } from "./NotFound.tsx";
+import { SiteFooter, SiteHeader } from "./SiteChrome.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
-import { BrandMark } from "../components/BrandMark.tsx";
 import {
   discoverMetrics,
   isCatalogPath,
@@ -110,6 +113,7 @@ type Data =
 type State =
   | { status: "loading" }
   | { status: "error"; error: ReadFailure }
+  | { status: "directory"; data: Extract<Data, { kind: "programs" }> }
   | { status: "ready"; data: Data; registry: MetricRegistry };
 const unknownLiveState: LiveState = { transport: "unavailable", freshness: "unknown", checkedAt: null };
 function CurrentFreshness({ value }: { value: LiveState }) {
@@ -164,6 +168,13 @@ const decode = (value: string) => {
   }
 };
 const name = (actor: Profile["actor"], actorId: string) => actor.displayName ?? actor.login ?? actorId;
+/** Addresses this reader can show. Anything else is a not-found page, never a default board. */
+const isPublicRoute = (path: string) =>
+  path === "/" ||
+  /^\/(?:leaderboards|methodology|contributors|activity|coverage|health|live|corrections)$/.test(path) ||
+  /^\/(?:leaderboards|methodology|contributors|contributions|projects)\/[^/]+$/.test(path) ||
+  /^\/programs(?:\/|$)/.test(path) ||
+  /^\/activity\/(?:bursts|(?:bursts\/)?[a-f0-9]{64})$/.test(path);
 const title = (path: string) =>
   path === "/"
     ? "Public contribution evidence"
@@ -188,6 +199,7 @@ const title = (path: string) =>
                       : path === "/corrections"
                         ? "Corrections and privacy"
                         : "Contribution board";
+const pageTitle = (path: string) => (isPublicRoute(path) ? title(path) : "Page not found");
 function Source({ href, children }: { href: string | null | undefined; children: React.ReactNode }) {
   const safe = publicLink(href);
   return safe ? (
@@ -358,7 +370,11 @@ function Filters({
             if (selected.department) params.set("department", selected.department);
           }
           params.set("ui", "api");
-          navigate(`${path}?${params}`);
+          // A metric page names its metric in the path, so an edited metric moves to that metric's page.
+          const metric = params.get("metric");
+          const metricPage = isCatalogPath(path) ? null : /^\/(leaderboards|methodology)\/[^/]+$/.exec(path);
+          const target = metricPage && metric ? `/${metricPage[1]}/${encodeURIComponent(metric)}` : path;
+          navigate(`${target}?${params}`);
         }}
       >
         <p>
@@ -467,7 +483,7 @@ export function RemoteApp() {
   urlRef.current = url;
   const proofOpener = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    document.title = `${title(url.pathname)} · Pick Your AI Credits`;
+    document.title = `${pageTitle(url.pathname)} · Pick Your AI Credits`;
   }, [url.pathname]);
   const [state, setState] = useState<State>({ status: "loading" });
   const [overviewActivity, setOverviewActivity] = useState<OverviewActivityState>({ status: "loading" });
@@ -583,6 +599,7 @@ export function RemoteApp() {
   useEffect(() => applyThemePreference(theme), [theme]);
   const parsed = useMemo(() => {
     try {
+      if (!isPublicRoute(url.pathname)) throw new ReadFailure(404, "unknown_page");
       const selected = selection(url.search, { comparison: rankComparisonPath(url.pathname) });
       validateCatalogRoute(url.pathname, url.search);
       const program = programRoute(url.pathname);
@@ -624,8 +641,12 @@ export function RemoteApp() {
           : liveParameters(base, selected).toString();
       return { selected, base, liveScope, error: null };
     } catch (error) {
+      // Keep the path's own metric, or every link back to this page would conflict with it.
+      const metric = isCatalogPath(url.pathname)
+        ? null
+        : /^\/(?:leaderboards|methodology)\/([A-Za-z0-9_.:-]{1,200})$/.exec(url.pathname);
       return {
-        selected: fallback,
+        selected: metric ? { ...fallback, metric: metric[1]! } : fallback,
         base: "",
         liveScope: null,
         error: error instanceof ReadFailure ? error : new ReadFailure(400, "invalid_selection"),
@@ -806,7 +827,11 @@ export function RemoteApp() {
         };
       return { kind: "unavailable" };
     };
-    void Promise.all([request(parsed.base, "metrics", new URLSearchParams(), controller.signal).then(catalog), load()])
+    const readRegistry = request(parsed.base, "metrics", new URLSearchParams(), controller.signal).then(catalog);
+    // The program directory is this site's own static asset, readable without the API registry.
+    const registryRead: Promise<MetricRegistry | null> =
+      programRoute(url.pathname) === false ? readRegistry : readRegistry.catch(() => null);
+    void Promise.all([registryRead, load()])
       .then(([registry, data]) => {
         if (
           controller.signal.aborted ||
@@ -816,6 +841,14 @@ export function RemoteApp() {
         )
           return;
         if (batch && applying.current !== batch) return;
+        if (!registry) {
+          if (data.kind !== "programs") return;
+          lastVerified.current = null;
+          displayedPage.current = null;
+          setChecking(false);
+          setState({ status: "directory", data });
+          return;
+        }
         if ("value" in data && registry.policy_version !== data.value.metricDefinitionVersion)
           throw new ReadFailure(409, "metric_definition_unavailable");
         if (data.kind === "method") registryMetric(registry, data.metricId);
@@ -1022,8 +1055,9 @@ export function RemoteApp() {
     path: string,
     text: string,
     override: { snapshot?: string | null; cursor?: string | null; metric?: string } = {},
+    current = false,
   ) => (
-    <a data-api-nav href={uiHref(path, pinned, override)}>
+    <a data-api-nav href={uiHref(path, pinned, override)} aria-current={current ? "page" : undefined}>
       {text}
     </a>
   );
@@ -1067,7 +1101,18 @@ export function RemoteApp() {
       }
     }
   };
+  // After a verified read the ordinary failure below also names the last verified snapshot.
+  const missing = state.status === "error" && !previousSnapshot && liveDataMissing(state.error) ? state.error : null;
+  const header = <SiteHeader path={url.pathname} startHref={startHref} link={link} theme={theme} onTheme={setTheme} />;
   const catalogEntries = state.status === "ready" ? state.registry.metrics : [];
+  if (parsed.error?.code === "unknown_page")
+    return (
+      <div className="remote-app">
+        {header}
+        <NotFound heading={heading} title={pageTitle(url.pathname)} path={url.pathname} link={link} />
+        <SiteFooter link={link} />
+      </div>
+    );
   return (
     <div
       className="remote-app"
@@ -1108,55 +1153,7 @@ export function RemoteApp() {
         } else navigate(target.getAttribute("href")!);
       }}
     >
-      <a className="skip-link" href="#main">
-        Skip to content
-      </a>
-      <header className="app-header">
-        <div className="header-inner">
-          {startHref ? (
-            <a data-window-entry href={startHref} className="wordmark">
-              <BrandMark />
-              Pick Your <span className="wordmark-accent">AI</span> Credits
-            </a>
-          ) : (
-            <span className="wordmark">
-              <BrandMark />
-              Pick Your <span className="wordmark-accent">AI</span> Credits
-            </span>
-          )}
-          <nav aria-label="Primary">
-            <ul>
-              {startHref && (
-                <li>
-                  <a data-window-entry href={startHref}>
-                    Browse
-                  </a>
-                </li>
-              )}
-              {[
-                ["/", "Overview"],
-                ["/leaderboards", "Measures"],
-                ["/programs", "Programs"],
-                ["/contributors", "Contributors"],
-                ["/activity", "Activity"],
-                ["/methodology", "Methodology"],
-                ["/coverage", "Coverage"],
-                ["/live", "Live"],
-              ].map(([path, label]) => (
-                <li key={path}>{link(path!, label!)}</li>
-              ))}
-            </ul>
-          </nav>
-          <label className="theme-toggle">
-            Theme
-            <select value={theme} onChange={(event) => setTheme(event.target.value as ThemePreference)}>
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
-        </div>
-      </header>
+      {header}
       <main id="main" className="page">
         <header className="page-header">
           <p className="eyebrow">PUBLIC API READ</p>
@@ -1165,6 +1162,15 @@ export function RemoteApp() {
           </h1>
           <p>Evidence-backed public reads. Unknown values and unavailable scopes remain explicit.</p>
         </header>
+        {missing && (
+          <section className="notice notice-info" role="alert">
+            <h2>{failureTitle(missing)}</h2>
+            <FailureDetail error={missing} />
+            <button type="button" className="button" onClick={refresh}>
+              Try again
+            </button>
+          </section>
+        )}
         {(url.pathname === "/methodology" || url.pathname.startsWith("/methodology/")) && <ContributionPolicies />}
         {!parsed.error && <RequestedScope selected={selected} />}
         <Filters key={`${url.pathname}${url.search}`} selected={selected} path={url.pathname} navigate={navigate} />
@@ -1184,7 +1190,7 @@ export function RemoteApp() {
           </details>
         )}
         <label>
-          Display timezone
+          Display timezone{" "}
           <select
             value={selected.timeZone ?? "UTC"}
             onChange={(event) => {
@@ -1211,28 +1217,17 @@ export function RemoteApp() {
         </p>
         {liveScope !== null && <CurrentFreshness value={liveState} />}
         {state.status === "loading" && <p role={activeBatch ? undefined : "status"}>Loading current public data…</p>}
-        {state.status === "error" && (
+        {state.status === "error" && !missing && (
           <section className="notice notice-error" role="alert">
-            <h2>
-              {state.error.disabledMetric
-                ? "Measure disabled"
-                : state.error.status === 404
-                  ? "Public record unavailable"
-                  : state.error.status === 410
-                    ? "Selection expired or revoked"
-                    : state.error.status === 429
-                      ? "Requests temporarily limited"
-                      : "Public read unavailable"}
-            </h2>
+            <h2>{state.error.disabledMetric ? "Measure disabled" : failureTitle(state.error)}</h2>
             {state.error.disabledMetric ? (
               <DisabledMetricPolicy value={state.error.disabledMetric} />
             ) : (
-              <p>{state.error.code}</p>
+              <FailureDetail error={state.error} />
             )}
-            {state.error.status === 429 && <p>Wait before retrying this selection.</p>}
             {previousSnapshot && <LastVerifiedSnapshot value={previousSnapshot} />}
             <p>No fixture data or stored personal content is shown after this failure.</p>
-            <button type="button" className="button" onClick={refresh} disabled={checking}>
+            <button type="button" className="button" onClick={refresh}>
               Retry this selection
             </button>{" "}
             {link(url.pathname, "Restart from the current publication", { snapshot: null, cursor: null })}
@@ -1332,6 +1327,14 @@ export function RemoteApp() {
           )}
           {data?.kind === "programs" && state.status === "ready" && (
             <Programs directory={data.directory} program={data.program} registry={state.registry} selected={selected} />
+          )}
+          {state.status === "directory" && (
+            <Programs
+              directory={state.data.directory}
+              program={state.data.program}
+              registry={null}
+              selected={selected}
+            />
           )}
           {data?.kind === "method" && state.status === "ready" && (
             <>
@@ -1650,7 +1653,22 @@ export function RemoteApp() {
               <p>
                 The public read API does not supply this workflow. No correction or private request is submitted here.
               </p>
-              {url.pathname === "/corrections" && <ControlsEntry />}
+              {url.pathname === "/corrections" && (
+                <>
+                  <ControlsEntry />
+                  <ContributionPolicies />
+                  <p>
+                    To report an error in a public result, use the{" "}
+                    <a
+                      href="https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/new?template=contribution_correction.yml"
+                      rel="noreferrer"
+                    >
+                      public correction form on GitHub
+                    </a>
+                    . Reports there are public, so leave out private details.
+                  </p>
+                </>
+              )}
             </section>
           )}
         </div>
@@ -1671,16 +1689,7 @@ export function RemoteApp() {
           opener={proofOpener.current}
         />
       )}
-      <footer className="app-footer">
-        <div className="footer-inner">
-          <p>
-            {link("/corrections", "Corrections and privacy")} · Anonymous public reading; no overall productivity score.
-          </p>
-          <p>
-            <a href="/?ui=prototype">Open the explicitly synthetic design prototype</a>
-          </p>
-        </div>
-      </footer>
+      <SiteFooter link={link} />
     </div>
   );
 }
