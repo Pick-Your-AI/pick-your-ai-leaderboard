@@ -614,3 +614,21 @@ test("100 maximum-length Projects keep custom entry registry-only until the read
     await api.close();
   }
 });
+
+test("an unavailable or invalid entry keeps a titled way home and keyboard focus on its recheck", async ({ page }) => {
+  await page.route("**/api/v1/**", (route) => route.fulfill({ status: 404, contentType: "text/html", body: "" }));
+  const home = page.getByRole("link", { name: "Pick Your AI Credits", exact: true });
+  await page.goto("/start?period=invalid");
+  await expect(page.getByRole("alert")).toContainText("invalid");
+  await expect(home).toBeVisible();
+  await page.goto("/start");
+  await expect(page).toHaveTitle("Browse public contribution evidence · Pick Your AI Credits");
+  await expect(page.getByRole("alert")).toBeVisible();
+  const again = page.getByRole("button", { name: "Check published windows again", exact: true });
+  await again.press("Enter");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(again).toBeFocused();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await home.click();
+  await expect(page).toHaveURL(/\/\?.*ui=api/);
+});

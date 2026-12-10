@@ -493,9 +493,7 @@ fieldset {
 .method summary {
   cursor: pointer;
   min-height: 44px;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  padding-block: var(--space-2);
 }
 .coverage-note ul {
   margin: var(--space-2) 0;
