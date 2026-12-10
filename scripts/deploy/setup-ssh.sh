@@ -29,6 +29,7 @@ Host pyai-leaderboard
   BatchMode yes
   LogLevel ERROR
   ConnectTimeout 20
+  ConnectionAttempts 3
   ServerAliveInterval 15
   ServerAliveCountMax 4
 EOF
