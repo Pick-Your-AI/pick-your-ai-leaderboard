@@ -356,7 +356,7 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
      VALUES (2001, 77, 'public', 1), (2002, 77, 'public', 2)`,
   );
 
-  // Execute real deny-readers SQL -> transitions both rows cleanly to 'unavailable' (satisfies CHECK constraint!)
+  // Execute real deny-readers SQL -> transitions both rows cleanly to 'unavailable' WITHOUT fabricating a generation bump
   await db.exec(buildPostgresDenyReadersSql());
   const denied = await db.query(
     `SELECT repository_id, state, generation FROM leaderboard_ingestion.repository_access ORDER BY repository_id`,
@@ -364,12 +364,12 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
   assert.deepEqual(
     denied.rows.map((r) => ({ id: Number(r.repository_id), state: r.state, generation: Number(r.generation) })),
     [
-      { id: 2001, state: "unavailable", generation: 2 },
-      { id: 2002, state: "unavailable", generation: 3 },
+      { id: 2001, state: "unavailable", generation: 1 },
+      { id: 2002, state: "unavailable", generation: 2 },
     ],
   );
 
-  // Execute real retirement SQL -> records immutable repository_retirements row and increments generation
+  // Execute real retirement SQL -> records immutable repository_retirements row at real source generation 2 -> 3
   await db.exec(
     buildPostgresApplyRetirementSql({
       repositoryId: 2002,
@@ -385,8 +385,8 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
   );
   assert.equal(retiredRows.rows.length, 1);
   assert.equal(Number(retiredRows.rows[0].repository_id), 2002);
-  assert.equal(Number(retiredRows.rows[0].expected_generation), 3);
-  assert.equal(Number(retiredRows.rows[0].source_generation), 4);
+  assert.equal(Number(retiredRows.rows[0].expected_generation), 2);
+  assert.equal(Number(retiredRows.rows[0].source_generation), 3);
   assert.equal(retiredRows.rows[0].policy_version, "retention-policy-v1");
 
   // Re-running retirement SQL for same repository with identical binding is idempotent
@@ -415,8 +415,8 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
     /retirement_operation_conflict/,
   );
 
-  // Mismatched expectedGeneration (both lower AND higher than current generation = 2) fails closed
-  for (const wrongGen of [1, 5]) {
+  // Mismatched expectedGeneration (both lower/higher than real seeded generation = 1) fails closed
+  for (const wrongGen of [2, 5]) {
     await assert.rejects(
       () =>
         db.exec(
@@ -433,7 +433,7 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
     );
   }
 
-  // Exact matching expectedGeneration === 2 succeeds and increments generation monotonically to 3
+  // Exact matching real source expectedGeneration === 1 succeeds after deny -> retire and writes 1 -> 2
   await db.exec(
     buildPostgresApplyRetirementSql({
       repositoryId: 2001,
@@ -441,14 +441,46 @@ test("restore-drill PostgreSQL SQL satisfies real repository_access & repository
       policyId: "retention-policy-v1",
       authorizationId: "owner-retirement-receipt",
       operatorId: "restore-drill-operator",
-      expectedGeneration: 2,
+      expectedGeneration: 1,
     }),
   );
   const retired2001 = await db.query(
     `SELECT expected_generation, source_generation FROM leaderboard_ingestion.repository_retirements WHERE repository_id = 2001`,
   );
-  assert.equal(Number(retired2001.rows[0].expected_generation), 2);
-  assert.equal(Number(retired2001.rows[0].source_generation), 3);
+  assert.equal(Number(retired2001.rows[0].expected_generation), 1);
+  assert.equal(Number(retired2001.rows[0].source_generation), 2);
+
+  // Unknown repository fails closed with retirement_repository_unknown (never silent no-op)
+  await assert.rejects(
+    () =>
+      db.exec(
+        buildPostgresApplyRetirementSql({
+          repositoryId: 777777,
+          operationId: "retire-unknown",
+          policyId: "retention-policy-v1",
+          authorizationId: "owner-retirement-receipt",
+          operatorId: "restore-drill-operator",
+        }),
+      ),
+    /retirement_repository_unknown/,
+  );
+
+  // Empty/unmigrated DB missing repository_retirements table fails closed with repository_retirements_table_missing
+  const emptyEngine = new PGlite();
+  t.after(() => emptyEngine.close());
+  await assert.rejects(
+    () =>
+      emptyEngine.exec(
+        buildPostgresApplyRetirementSql({
+          repositoryId: 2001,
+          operationId: "retire-missing-table",
+          policyId: "retention-policy-v1",
+          authorizationId: "owner-retirement-receipt",
+          operatorId: "restore-drill-operator",
+        }),
+      ),
+    /repository_retirements_table_missing/,
+  );
 
   // Verify buildPgEnvFromValidatedUrl extracts credentials strictly to PG* env vars
   const pgEnv = buildPgEnvFromValidatedUrl({

@@ -705,16 +705,14 @@ export function parseRestoreDrillCliArgs(argv) {
 
 /**
  * Builds valid PostgreSQL SQL (`state = 'unavailable'` per 003_collection.up.sql CHECK constraint)
- * to fence public readers and record post-backup repository retirements cleanly.
- * Matches `RepositoryRetirementStore.retire` (`packages/ingestion/src/retirement.ts`) semantics:
- * locks `repository_access` with `FOR UPDATE`, rejects conflicting retirement operations or
- * regressed generations, and updates `checked_at = clock_timestamp()`.
+ * to fence public readers without fabricating an artificial `generation` offset before retirement
+ * reapplication, matching `RepositoryRetirementStore.retire` (`packages/ingestion/src/retirement.ts`).
  */
 export function buildPostgresDenyReadersSql() {
   return `DO $$ BEGIN
     IF to_regclass('leaderboard_ingestion.repository_access') IS NOT NULL THEN
       UPDATE leaderboard_ingestion.repository_access
-         SET state = 'unavailable', generation = generation + 1, checked_at = clock_timestamp()
+         SET state = 'unavailable', checked_at = clock_timestamp()
        WHERE state <> 'unavailable';
     END IF;
   END $$;`;
@@ -737,21 +735,21 @@ export function buildPostgresApplyRetirementSql(retired) {
   DECLARE
     cur_gen bigint;
     new_gen bigint;
-    prior_row leaderboard_ingestion.repository_retirements%ROWTYPE;
+    prior_row record;
     prior_count integer;
   BEGIN
+    IF to_regclass('leaderboard_ingestion.repository_retirements') IS NULL THEN
+      RAISE EXCEPTION 'repository_retirements_table_missing';
+    END IF;
     IF to_regclass('leaderboard_ingestion.repository_access') IS NULL THEN
-      RETURN;
+      RAISE EXCEPTION 'repository_access_table_missing';
     END IF;
     SELECT generation INTO cur_gen
       FROM leaderboard_ingestion.repository_access
      WHERE repository_id = ${repoId}
        FOR UPDATE;
     IF NOT FOUND THEN
-      RETURN;
-    END IF;
-    IF to_regclass('leaderboard_ingestion.repository_retirements') IS NULL THEN
-      RAISE EXCEPTION 'repository_retirements_table_missing';
+      RAISE EXCEPTION 'retirement_repository_unknown';
     END IF;
 
     SELECT count(*) INTO prior_count
