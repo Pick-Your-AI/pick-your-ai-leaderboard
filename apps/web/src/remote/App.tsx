@@ -110,6 +110,7 @@ type Data =
 type State =
   | { status: "loading" }
   | { status: "error"; error: ReadFailure }
+  | { status: "directory"; data: Extract<Data, { kind: "programs" }> }
   | { status: "ready"; data: Data; registry: MetricRegistry };
 const unknownLiveState: LiveState = { transport: "unavailable", freshness: "unknown", checkedAt: null };
 function CurrentFreshness({ value }: { value: LiveState }) {
@@ -806,7 +807,11 @@ export function RemoteApp() {
         };
       return { kind: "unavailable" };
     };
-    void Promise.all([request(parsed.base, "metrics", new URLSearchParams(), controller.signal).then(catalog), load()])
+    const readRegistry = request(parsed.base, "metrics", new URLSearchParams(), controller.signal).then(catalog);
+    // The program directory is this site's own static asset, readable without the API registry.
+    const registryRead: Promise<MetricRegistry | null> =
+      programRoute(url.pathname) === false ? readRegistry : readRegistry.catch(() => null);
+    void Promise.all([registryRead, load()])
       .then(([registry, data]) => {
         if (
           controller.signal.aborted ||
@@ -816,6 +821,14 @@ export function RemoteApp() {
         )
           return;
         if (batch && applying.current !== batch) return;
+        if (!registry) {
+          if (data.kind !== "programs") return;
+          lastVerified.current = null;
+          displayedPage.current = null;
+          setChecking(false);
+          setState({ status: "directory", data });
+          return;
+        }
         if ("value" in data && registry.policy_version !== data.value.metricDefinitionVersion)
           throw new ReadFailure(409, "metric_definition_unavailable");
         if (data.kind === "method") registryMetric(registry, data.metricId);
@@ -1332,6 +1345,14 @@ export function RemoteApp() {
           )}
           {data?.kind === "programs" && state.status === "ready" && (
             <Programs directory={data.directory} program={data.program} registry={state.registry} selected={selected} />
+          )}
+          {state.status === "directory" && (
+            <Programs
+              directory={state.data.directory}
+              program={state.data.program}
+              registry={null}
+              selected={selected}
+            />
           )}
           {data?.kind === "method" && state.status === "ready" && (
             <>
