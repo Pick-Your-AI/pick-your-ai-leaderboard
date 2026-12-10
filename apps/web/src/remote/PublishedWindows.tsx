@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { publicWindowPeriods, type PublicWindowPeriod, type PublicWindows } from "@pick-your-ai/contracts";
 import { apiBase, ReadFailure, uiHref, type Selection } from "./client.ts";
+import { failureExplanation, liveDataMissing } from "./failure.ts";
 import { PublicScopeProvenance } from "./PublicScope.tsx";
 import {
   choosePublishedWindow,
@@ -29,8 +30,9 @@ function failure(error: unknown): ReadFailure {
 }
 
 function WindowFailure({ error, period }: { error: ReadFailure; period?: PublicWindowPeriod }) {
-  const message =
-    error.code === "public_window_unavailable" && period
+  const message = liveDataMissing(error)
+    ? failureExplanation(error)
+    : error.code === "public_window_unavailable" && period
       ? `${labels[period]} is unavailable for this selection. Choose an available window.`
       : error.status === 414
         ? "This selection is too large for a link. Reduce the selected filters before choosing a window."

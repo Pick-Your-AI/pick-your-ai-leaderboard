@@ -1,3 +1,5 @@
+import { FailureDetail } from "./FailureDetail.tsx";
+import { failureTitle } from "./failure.ts";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../styles/wall.css";
 import { actorFilterLabels, type Actor, type MetricRegistry } from "@pick-your-ai/contracts";
@@ -59,15 +61,8 @@ function Scope({ selected }: { selected: Selection }) {
 function Failure({ error, previousSnapshot }: { error: ReadFailure; previousSnapshot?: SnapshotReference | null }) {
   return (
     <section className="notice notice-error" role="alert">
-      <h2>
-        {error.status === 410
-          ? "Selection expired or revoked"
-          : error.status === 429
-            ? "Requests temporarily limited"
-            : "Public wall unavailable"}
-      </h2>
-      <p>{error.code}</p>
-      {error.status === 429 && <p>Wait before retrying this selection.</p>}
+      <h2>{[404, 410, 429].includes(error.status) ? failureTitle(error) : "Public wall unavailable"}</h2>
+      <FailureDetail error={error} />
       {previousSnapshot && <LastVerifiedSnapshot value={previousSnapshot} />}
       <p>No saved contributor response or fixture is used after this failure.</p>
     </section>

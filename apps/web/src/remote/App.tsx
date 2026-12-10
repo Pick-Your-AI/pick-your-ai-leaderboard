@@ -48,8 +48,11 @@ import { BoardTable } from "./BoardTable.tsx";
 import { PublishedWindowPicker } from "./PublishedWindows.tsx";
 import { windowStartHref } from "./published-windows.ts";
 import { TimeZoneOptions, WindowBounds } from "../components/DisplayTimeZone.tsx";
+import { FailureDetail } from "./FailureDetail.tsx";
+import { failureTitle, liveDataMissing } from "./failure.ts";
+import { NotFound } from "./NotFound.tsx";
+import { SiteFooter, SiteHeader } from "./SiteChrome.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
-import { BrandMark } from "../components/BrandMark.tsx";
 import {
   discoverMetrics,
   isCatalogPath,
@@ -164,6 +167,13 @@ const decode = (value: string) => {
   }
 };
 const name = (actor: Profile["actor"], actorId: string) => actor.displayName ?? actor.login ?? actorId;
+/** Addresses this reader can show. Anything else is a not-found page, never a default board. */
+const isPublicRoute = (path: string) =>
+  path === "/" ||
+  /^\/(?:leaderboards|methodology|contributors|activity|coverage|health|live|corrections)$/.test(path) ||
+  /^\/(?:leaderboards|methodology|contributors|contributions|projects)\/[^/]+$/.test(path) ||
+  /^\/programs(?:\/|$)/.test(path) ||
+  /^\/activity\/(?:bursts|(?:bursts\/)?[a-f0-9]{64})$/.test(path);
 const title = (path: string) =>
   path === "/"
     ? "Public contribution evidence"
@@ -188,6 +198,7 @@ const title = (path: string) =>
                       : path === "/corrections"
                         ? "Corrections and privacy"
                         : "Contribution board";
+const pageTitle = (path: string) => (isPublicRoute(path) ? title(path) : "Page not found");
 function Source({ href, children }: { href: string | null | undefined; children: React.ReactNode }) {
   const safe = publicLink(href);
   return safe ? (
@@ -467,7 +478,7 @@ export function RemoteApp() {
   urlRef.current = url;
   const proofOpener = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    document.title = `${title(url.pathname)} · Pick Your AI Credits`;
+    document.title = `${pageTitle(url.pathname)} · Pick Your AI Credits`;
   }, [url.pathname]);
   const [state, setState] = useState<State>({ status: "loading" });
   const [overviewActivity, setOverviewActivity] = useState<OverviewActivityState>({ status: "loading" });
@@ -583,6 +594,7 @@ export function RemoteApp() {
   useEffect(() => applyThemePreference(theme), [theme]);
   const parsed = useMemo(() => {
     try {
+      if (!isPublicRoute(url.pathname)) throw new ReadFailure(404, "unknown_page");
       const selected = selection(url.search, { comparison: rankComparisonPath(url.pathname) });
       validateCatalogRoute(url.pathname, url.search);
       const program = programRoute(url.pathname);
@@ -1022,8 +1034,9 @@ export function RemoteApp() {
     path: string,
     text: string,
     override: { snapshot?: string | null; cursor?: string | null; metric?: string } = {},
+    current = false,
   ) => (
-    <a data-api-nav href={uiHref(path, pinned, override)}>
+    <a data-api-nav href={uiHref(path, pinned, override)} aria-current={current ? "page" : undefined}>
       {text}
     </a>
   );
@@ -1067,7 +1080,18 @@ export function RemoteApp() {
       }
     }
   };
+  // After a verified read the ordinary failure below also names the last verified snapshot.
+  const missing = state.status === "error" && !previousSnapshot && liveDataMissing(state.error) ? state.error : null;
+  const header = <SiteHeader path={url.pathname} startHref={startHref} link={link} theme={theme} onTheme={setTheme} />;
   const catalogEntries = state.status === "ready" ? state.registry.metrics : [];
+  if (parsed.error?.code === "unknown_page")
+    return (
+      <div className="remote-app">
+        {header}
+        <NotFound heading={heading} title={pageTitle(url.pathname)} path={url.pathname} link={link} />
+        <SiteFooter link={link} />
+      </div>
+    );
   return (
     <div
       className="remote-app"
@@ -1108,55 +1132,7 @@ export function RemoteApp() {
         } else navigate(target.getAttribute("href")!);
       }}
     >
-      <a className="skip-link" href="#main">
-        Skip to content
-      </a>
-      <header className="app-header">
-        <div className="header-inner">
-          {startHref ? (
-            <a data-window-entry href={startHref} className="wordmark">
-              <BrandMark />
-              Pick Your <span className="wordmark-accent">AI</span> Credits
-            </a>
-          ) : (
-            <span className="wordmark">
-              <BrandMark />
-              Pick Your <span className="wordmark-accent">AI</span> Credits
-            </span>
-          )}
-          <nav aria-label="Primary">
-            <ul>
-              {startHref && (
-                <li>
-                  <a data-window-entry href={startHref}>
-                    Browse
-                  </a>
-                </li>
-              )}
-              {[
-                ["/", "Overview"],
-                ["/leaderboards", "Measures"],
-                ["/programs", "Programs"],
-                ["/contributors", "Contributors"],
-                ["/activity", "Activity"],
-                ["/methodology", "Methodology"],
-                ["/coverage", "Coverage"],
-                ["/live", "Live"],
-              ].map(([path, label]) => (
-                <li key={path}>{link(path!, label!)}</li>
-              ))}
-            </ul>
-          </nav>
-          <label className="theme-toggle">
-            Theme
-            <select value={theme} onChange={(event) => setTheme(event.target.value as ThemePreference)}>
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
-        </div>
-      </header>
+      {header}
       <main id="main" className="page">
         <header className="page-header">
           <p className="eyebrow">PUBLIC API READ</p>
@@ -1165,6 +1141,15 @@ export function RemoteApp() {
           </h1>
           <p>Evidence-backed public reads. Unknown values and unavailable scopes remain explicit.</p>
         </header>
+        {missing && (
+          <section className="notice notice-info" role="alert">
+            <h2>{failureTitle(missing)}</h2>
+            <FailureDetail error={missing} />
+            <button type="button" className="button" onClick={refresh} disabled={checking}>
+              Try again
+            </button>
+          </section>
+        )}
         {(url.pathname === "/methodology" || url.pathname.startsWith("/methodology/")) && <ContributionPolicies />}
         {!parsed.error && <RequestedScope selected={selected} />}
         <Filters key={`${url.pathname}${url.search}`} selected={selected} path={url.pathname} navigate={navigate} />
@@ -1211,25 +1196,14 @@ export function RemoteApp() {
         </p>
         {liveScope !== null && <CurrentFreshness value={liveState} />}
         {state.status === "loading" && <p role={activeBatch ? undefined : "status"}>Loading current public data…</p>}
-        {state.status === "error" && (
+        {state.status === "error" && !missing && (
           <section className="notice notice-error" role="alert">
-            <h2>
-              {state.error.disabledMetric
-                ? "Measure disabled"
-                : state.error.status === 404
-                  ? "Public record unavailable"
-                  : state.error.status === 410
-                    ? "Selection expired or revoked"
-                    : state.error.status === 429
-                      ? "Requests temporarily limited"
-                      : "Public read unavailable"}
-            </h2>
+            <h2>{state.error.disabledMetric ? "Measure disabled" : failureTitle(state.error)}</h2>
             {state.error.disabledMetric ? (
               <DisabledMetricPolicy value={state.error.disabledMetric} />
             ) : (
-              <p>{state.error.code}</p>
+              <FailureDetail error={state.error} />
             )}
-            {state.error.status === 429 && <p>Wait before retrying this selection.</p>}
             {previousSnapshot && <LastVerifiedSnapshot value={previousSnapshot} />}
             <p>No fixture data or stored personal content is shown after this failure.</p>
             <button type="button" className="button" onClick={refresh} disabled={checking}>
@@ -1671,16 +1645,7 @@ export function RemoteApp() {
           opener={proofOpener.current}
         />
       )}
-      <footer className="app-footer">
-        <div className="footer-inner">
-          <p>
-            {link("/corrections", "Corrections and privacy")} · Anonymous public reading; no overall productivity score.
-          </p>
-          <p>
-            <a href="/?ui=prototype">Open the explicitly synthetic design prototype</a>
-          </p>
-        </div>
-      </footer>
+      <SiteFooter link={link} />
     </div>
   );
 }
