@@ -227,6 +227,14 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("setup-ssh: invalid", result.stderr)
 
+    def test_setup_ssh_host_block_retries_connection_attempts(self):
+        # Every ssh/rsync step must retry a failed TCP connection, because the
+        # deploy commands are not wrapped in a retry loop (activate is not repeatable).
+        text = SETUP_SSH.read_text(encoding="utf-8")
+        block = re.search(r"(?ms)^Host pyai-leaderboard\n(?P<body>(?:  .*\n)+)", text)
+        self.assertIsNotNone(block)
+        self.assertIn("ConnectionAttempts 3", block.group("body"))
+
     def test_deployment_doc_covers_cpanel_setup_and_isolation(self):
         text = DEPLOYMENT_DOC.read_text(encoding="utf-8")
         for expected in (
