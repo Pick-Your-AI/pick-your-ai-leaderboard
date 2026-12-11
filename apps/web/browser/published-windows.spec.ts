@@ -189,7 +189,7 @@ test("new entry resolves confirmed last 30 days before any reader and overrides 
     expectScope(board, expected.scope);
     expect(board.searchParams.get("snapshot")).toBe(expected.snapshotId);
     expect(board.searchParams.has("tz")).toBe(false);
-    const brand = page.getByRole("link", { name: "PickYour.AI Credits", exact: true });
+    const brand = page.getByRole("link", { name: "Pick Your AI Credits", exact: true });
     expect(new URL((await brand.getAttribute("href"))!, page.url()).pathname).toBe("/start");
     await expect(brand).not.toHaveAttribute("data-api-nav");
     await expect(
@@ -266,7 +266,7 @@ test("ordinary undated links stay unchanged and all seven presets retain exact c
       },
       { times: 1 },
     );
-    await page.getByRole("link", { name: "PickYour.AI Credits", exact: true }).click();
+    await page.getByRole("link", { name: "Pick Your AI Credits", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Browse public contribution evidence", exact: true })).toBeVisible();
     expect(entryDocuments).toBe(1);
     await expect.poll(() => api.calls.length).toBeGreaterThan(0);
@@ -613,4 +613,22 @@ test("100 maximum-length Projects keep custom entry registry-only until the read
   } finally {
     await api.close();
   }
+});
+
+test("an unavailable or invalid entry keeps a titled way home and keyboard focus on its recheck", async ({ page }) => {
+  await page.route("**/api/v1/**", (route) => route.fulfill({ status: 404, contentType: "text/html", body: "" }));
+  const home = page.getByRole("link", { name: "Pick Your AI Credits", exact: true });
+  await page.goto("/start?period=invalid");
+  await expect(page.getByRole("alert")).toContainText("invalid");
+  await expect(home).toBeVisible();
+  await page.goto("/start");
+  await expect(page).toHaveTitle("Browse public contribution evidence · Pick Your AI Credits");
+  await expect(page.getByRole("alert")).toBeVisible();
+  const again = page.getByRole("button", { name: "Check published windows again", exact: true });
+  await again.press("Enter");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(again).toBeFocused();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await home.click();
+  await expect(page).toHaveURL(/\/\?.*ui=api/);
 });
