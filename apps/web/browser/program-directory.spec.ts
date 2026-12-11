@@ -219,3 +219,19 @@ test("configured but unapproved programs and malformed directories never become 
     await api.close();
   }
 });
+
+test("the static directory stays readable when the site has no public API", async ({ page }) => {
+  await page.route("**/api/v1/**", (route) => route.fulfill({ status: 404, contentType: "text/html", body: "" }));
+  await page.goto("/programs?ui=api");
+  await expect(directory(page)).toContainText("5 configured programs");
+  await expect(directory(page)).toContainText("measure registry could not be read");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await directory(page).getByRole("link", { name: deployed.programs[0].name, exact: true }).click();
+  await expect(directory(page)).toContainText(deployed.programs[0].projectId);
+  await page.reload();
+  await expect(directory(page)).toContainText(deployed.programs[0].projectId);
+  await page.goBack();
+  await expect(directory(page)).toContainText("5 configured programs");
+  await page.goto("/programs/unknown?ui=api");
+  await expect(page.getByRole("alert")).toContainText("unknown_program");
+});

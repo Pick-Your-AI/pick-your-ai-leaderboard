@@ -3,7 +3,7 @@
 Static web hosting and zero-downtime SSH/rsync release runbook for the Pick Your AI Leaderboard frontend at **`https://leaderboard.pickyour.ai`**.
 
 > [!NOTE]
-> Committing this deployment configuration, release manager, and manual workflow does **not** establish live hosting, DNS/TLS provisioning, backend service activation, or public launch acceptance. Per [hosting-architecture.md](hosting-architecture.md) and [release-decision.md](release-decision.md), automatic production deploys remain disabled until launch acceptance ([#131](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/131)).
+> Committing this deployment configuration, release manager, and workflow does **not** establish backend service activation, or public launch acceptance. Per [hosting-architecture.md](hosting-architecture.md) and [release-decision.md](release-decision.md), the static frontend publishes automatically from `main` as a pre-launch preview; backend deploys and public launch still wait for launch acceptance ([#131](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/131)).
 
 ## Architecture
 
@@ -119,7 +119,10 @@ Because job-level `if:` expressions evaluate before entering the `production` en
 
 1. Pushing to `main` runs **Runtime scaffold checks** (`.github/workflows/runtime-ci.yml`).
 2. On success, **Prepare checked site build** (`.github/workflows/prepare-site.yml`) checks out the exact passing `head_sha`, builds `apps/web/dist` (including `.htaccess`, `version.json`, `program-directory.json`, `index.html`, and hashed `assets/*`), seals every file's byte count and SHA-256 into `build-provenance.json`, and retains the immutable artifact `site-build-<sha>-<runtime_run_id>-<attempt>-<prepare_run_id>-<attempt>` for 7 days.
-3. No automatic deployment occurs on push.
+3. When that build succeeds, **Deploy static site (GoDaddy)** (`.github/workflows/deploy-static.yml`) publishes it automatically, using the same provenance checks, live verification and automatic restore as a manual deploy. It skips a build that is not newer than the live release.
+
+> [!NOTE]
+> After a rollback, the next merge to `main` publishes again. To hold a rollback, disable the deploy workflow until the fix is merged.
 
 ### Manual deployment (`deploy-static.yml`)
 

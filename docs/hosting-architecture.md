@@ -418,8 +418,9 @@ acknowledged data.
 ## Deployment, drain and recovery requirements
 
 Deploy only a selected reviewed commit or immutable release artifact, with
-automatic production deployments disabled until the release receipt enables
-them. Static frontend releases follow [DEPLOYMENT.md](DEPLOYMENT.md); backend
+automatic backend production deployments disabled until the release receipt
+enables them. The static frontend is the exception: it publishes each checked
+`main` build as a pre-launch preview ([runbook](DEPLOYMENT.md)). Backend
 provisioning, OS/nginx/systemd hardening, and release rollout follow
 [infra/hosting/README.md](../infra/hosting/README.md). Build with the
 repository's pinned lockfile/toolchain and zero service secrets. Test the edge
