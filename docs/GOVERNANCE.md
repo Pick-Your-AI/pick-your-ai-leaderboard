@@ -50,9 +50,9 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 - LB-02.01
 - LB-20.01
 
-**Status:** Repository boundary adopted; hosting-topology/v1 specifies the engineering architecture for review and merge
+**Status:** Repository boundary adopted; hosting-topology/v2 specifies the hybrid static-plus-companion-backend architecture for review and merge
 
-**Decision:** Use Pick-Your-AI/pick-your-ai-leaderboard and the configured leaderboard.pickyour.ai origin. hosting-topology/v1 selects a direct nginx ingress, one Node.js 24 runtime with private persistent SQLite/checkpoint state and dedicated managed PostgreSQL 17 per isolated environment, preserving the existing website's static cPanel contract and the 48 KiB public request-target capacity. The gateway and protected host remain implementation work. Review and merge accept the engineering topology; actual operating ownership, billing, source installation, DNS/TLS, measured drain/recovery and release acceptance remain open.
+**Decision:** Use Pick-Your-AI/pick-your-ai-leaderboard and the configured leaderboard.pickyour.ai public origin. hosting-topology/v2 adopts a hybrid topology: the built static frontend SPA is hosted on the existing GoDaddy cPanel account (~/public_html/leaderboard.pickyour.ai, preserving pickyour.ai's static Apache contract) behind Cloudflare (pickyour.ai zone, Full strict TLS), paired with a same-origin Cloudflare edge proxy Worker (edge-proxy/) that forwards /api/v1*, /controls/*, and /webhooks/github over TLS + X-Edge-Origin-Secret to a companion single-instance Node.js 24 backend VM running local nginx and a dedicated managed PostgreSQL 17 cluster per isolated staging and production environment. The backend preserves the single-runtime-instance invariant required by apps/controls/src/store.mjs (synchronous node:sqlite transactions) and packages/github/src/checkpoints.ts (in-process checkpoint locks). Reconciling Cloudflare's 32 KiB URI ceiling against the existing 48 KiB public request-target contract remains an explicit ADR decision gate before cutover. Review and merge accept the engineering topology and infra/hosting templates; actual operating ownership, billing, backend provisioning, source installation, measured drain/recovery and release acceptance remain open.
 
 **Decision record:** docs/hosting-architecture.md
 
@@ -130,10 +130,11 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 
 **Question:** How is the service hosted and paid for?
 
-**Recommended:** DigitalOcean Droplet with direct configurable HTTPS ingress and managed PostgreSQL per separate VPC environment; preserve single-process SQLite/checkpoint coordination
+**Recommended:** Hybrid GoDaddy cPanel static SPA + Cloudflare edge proxy Worker + DigitalOcean single-instance Node.js 24 backend VM and dedicated managed PostgreSQL 17 per isolated VPC environment; preserve single-process SQLite/checkpoint coordination
 
 ### Alternatives
 
+- Direct DNS-only DigitalOcean nginx origin serving both static SPA and backend (Option b in URI-ceiling ADR)
 - Approved self-hosted service
 - Managed application platform
 
@@ -143,9 +144,9 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 
 - LB-20.01
 
-**Status:** Planning provider and cost controls specified; actual billing and operating acceptance remain required
+**Status:** Hybrid planning topology, IaC templates and cost controls specified; actual billing, provisioning and operating acceptance remain required
 
-**Decision:** hosting-topology/v1 selects Frankfurt DigitalOcean: two Basic Regular 2 vCPU/4 GiB/80 GiB VMs, two Standard Basic Regular PostgreSQL 17 databases with 1 vCPU/1 GiB/10 GiB each, daily VM images and independently retained encrypted application exports. The 2026-10-19 compute/storage subtotal is USD 78.30 monthly; daily images add USD 14.40 and a provisional independent-export allowance adds USD 20, totaling USD 112.70 within a USD 200 all-in engineering planning ceiling. The Render alternative is not selected because its documented Cloudflare edge conflicts with the supported maximum-scope URL budget unless a provider-specific exception is established. Actual quote, owners, full ingress readback, connection sizing, coordinated recovery and release evidence remain required; no purchase, live service, accepted operator or achieved SLA is asserted.
+**Decision:** hosting-topology/v2 pairs the already-paid GoDaddy cPanel static host (USD 0.00 incremental for ~/public_html/leaderboard.pickyour.ai) and Cloudflare pickyour.ai zone + edge-proxy Worker (USD 0.00 Free tier or USD 5.00 Workers Paid allowance) with Frankfurt DigitalOcean companion backends per isolated staging and production VPC: two Basic Regular 2 vCPU/4 GiB/80 GiB Droplets (USD 48.00/mo), two Standard Basic Regular Managed PostgreSQL 17 clusters with 1 vCPU/1 GiB/10 GiB and autoscaling disabled (USD 30.30/mo, combined pool cap <= 16 of 22 connections), daily VM image backups (USD 14.40/mo), and a provisional independent encrypted-export allowance (USD 20.00/mo), totaling USD 112.70 to USD 117.70 monthly within a USD 200.00 all-in engineering planning ceiling with spend review/alert thresholds at USD 150 and USD 180. Concrete provisioning templates and runbooks live under infra/hosting/ without credentials or live grants. Actual quote, issue #25 owners, backend provisioning, URI-ceiling ADR selection, coordinated recovery drill and release evidence remain required; no backend purchase, live backend service, accepted operator or achieved SLA is asserted.
 
 **Decision record:** docs/hosting-architecture.md
 
