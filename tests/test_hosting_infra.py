@@ -71,6 +71,7 @@ class HostingInfraTests(unittest.TestCase):
                 "var/lib/leaderboard/controls": 0o700,
                 "var/lib/leaderboard/checkpoints": 0o700,
                 "var/lib/leaderboard/checkpoint-authority": 0o700,
+                "var/lib/leaderboard/backups": 0o700,
             }
             for rel, expected_mode in expected_modes.items():
                 path = pathlib.Path(tmp) / rel
@@ -92,12 +93,15 @@ class HostingInfraTests(unittest.TestCase):
                 "var/lib/leaderboard/controls/controls.sqlite-wal": 0o600,
                 "var/lib/leaderboard/controls/controls.sqlite-shm": 0o600,
                 "etc/leaderboard/runtime.env": 0o640,
+                "etc/leaderboard/secrets.env": 0o600,
+                "etc/leaderboard/host-config.json": 0o640,
                 "etc/leaderboard/ca-certificate.crt": 0o644,
                 "etc/leaderboard/github-app.pem": 0o640,
                 "etc/leaderboard/nginx-origin-secret.conf": 0o600,
                 "etc/leaderboard/tls/origin-cert.pem": 0o644,
                 "etc/leaderboard/tls/origin-key.pem": 0o600,
                 "etc/leaderboard/backup/backup-key.bin": 0o600,
+                "etc/leaderboard/backup/backup.env": 0o600,
             }
             for rel in seeded:
                 f = pathlib.Path(tmp) / rel
@@ -335,9 +339,10 @@ class HostingInfraTests(unittest.TestCase):
             "WorkingDirectory=/opt/leaderboard/current",
             "EnvironmentFile=/etc/leaderboard/runtime.env",
             "readlink -f /opt/leaderboard/current",
+            "infra/host/server.mjs",
             "ProtectSystem=strict",
             "ReadWritePaths=/var/lib/leaderboard",
-            "InaccessiblePaths=/etc/leaderboard/tls /etc/leaderboard/backup /etc/leaderboard/nginx-origin-secret.conf",
+            "InaccessiblePaths=/etc/leaderboard/tls /etc/leaderboard/backup /etc/leaderboard/nginx-origin-secret.conf /var/lib/leaderboard/backups",
             "KillSignal=SIGTERM",
             "TimeoutStopSec=90s",
             "UMask=0077",
@@ -350,6 +355,7 @@ class HostingInfraTests(unittest.TestCase):
         self.assertNotIn("apps/worker/dist/index.js", unit)
 
         env_template = (HOSTING_DIR / "env" / "runtime.env.example").read_text(encoding="utf-8")
+        self.assertIn("LEADERBOARD_CONFIG_PATH=/etc/leaderboard/host-config.json", env_template)
         self.assertIn("LEADERBOARD_PUBLIC_ORIGIN=https://staging.leaderboard.pickyour.ai", env_template)
         self.assertIn("LEADERBOARD_PUBLIC_HOST=127.0.0.1", env_template)
         self.assertIn("LEADERBOARD_PUBLIC_PORT=3001", env_template)
