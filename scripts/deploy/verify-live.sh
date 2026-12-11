@@ -358,10 +358,10 @@ for backend in /api/v1/health /API/v1/health /controls/auth/login /webhooks/gith
     if ! ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --connect-to "$HOST:$PORT:$ORIGIN_CONNECT_HOST:$PORT" "$BASE$backend")"; then
       ocode="000"
     fi
-    if { [ "$ocode" = "404" ] || [ "$ocode" = "403" ]; } && ! grep -q 'id="root"' "$TMPDIR_VERIFY/origin-backend" 2>/dev/null; then
+    if [ "$ocode" = "404" ] && ! grep -q 'id="root"' "$TMPDIR_VERIFY/origin-backend" 2>/dev/null; then
       ok "origin $backend -> $ocode (isolated from SPA)"
     else
-      bad "origin $backend -> $ocode (expected 404 or 403)"
+      bad "origin $backend -> $ocode (expected 404 from .htaccess; any other status does not prove the rule is in place)"
     fi
   fi
 done
