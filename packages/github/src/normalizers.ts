@@ -186,7 +186,7 @@ export function githubDiscussionRevision(value: Record<string, unknown>): string
     .digest("hex");
 }
 
-/** Each completed observation scan retains its own revision even after A â†’ B â†’ A. */
+/** Each completed observation scan retains its own revision even after A → B → A. */
 export function githubSnapshotRevision(fingerprint: string, scanId: string): string {
   return `${fingerprint}.${createHash("sha256").update(scanId).digest("hex").slice(0, 32)}`;
 }
