@@ -179,10 +179,16 @@ def publication_bindings(publication, specs, repo):
         if not isinstance(url, str):
             raise PublicationError("Invalid, duplicate or foreign historical issue binding")
         match = re.fullmatch(re.escape(repository(repo)) + r"/issues/([1-9][0-9]*)", url)
-        if key not in known or not match or int(match[1]) in numbers:
+        if key not in known or not match:
             raise PublicationError("Invalid, duplicate or foreign historical issue binding")
-        result[key] = {"number": int(match[1])}
-        numbers.add(int(match[1]))
+        try:
+            number = int(match[1])
+        except ValueError:
+            raise PublicationError("Invalid historical issue binding") from None
+        if number in numbers:
+            raise PublicationError("Invalid, duplicate or foreign historical issue binding")
+        result[key] = {"number": number}
+        numbers.add(number)
     return result
 
 
@@ -435,10 +441,12 @@ def main():
     try:
         backlog = json.loads(args.backlog.read_text())
         publication = json.loads(args.publication.read_text())
+        if not isinstance(publication, dict):
+            raise PublicationError("Publication record must be an object")
+        repo = repository(publication.get("repository_url"))
         specs = specs_from_backlog(backlog)
-        repo = repository(publication["repository_url"])
-        report = reconcile(specs, json.loads(args.inventory.read_text()), repo,
-                           publication_bindings(publication, specs, repo))
+        bindings = publication_bindings(publication, specs, repo)
+        report = reconcile(specs, json.loads(args.inventory.read_text()), repo, bindings)
         print(json.dumps({"mode": "read-only dry run", **report}, indent=2, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(2, f"Publication stopped: {error}\n")
