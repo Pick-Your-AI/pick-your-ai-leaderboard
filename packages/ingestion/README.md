@@ -116,6 +116,11 @@ Ordinary intake accepts signed JSON `issues` and `pull_request` deliveries with 
 
 With a configured `lifecycle` handler (supplied by the CLI), signed JSON can also deny access for `installation` (`deleted`, `suspend`), `installation_repositories` (`removed`) and `repository` (`privatized`, `deleted`, `transferred`). Lifecycle payloads must match the event-specific shape and an allowlisted installation; repository actions require an allowlisted repository, and removal lists are intersected with the installation's repository allowlist. These events never grant or restore access. Without that handler, lifecycle events are rejected. Positive lifecycle actions, unknown event/action types and ping requests remain rejected; additional event/action support needs its own capability and minimization tests before routing an installed App here.
 
+For `installation_repositories.removed`, the receiver checks the raw
+`repositories_removed` list against a 1,000-entry limit before applying the
+repository allowlist. A larger list returns HTTP 400 without recording a
+lifecycle receipt. Reconcile the removal separately after a rejected delivery.
+
 **Current installation-scope limit:** the lifecycle store rejects a suppression call
 containing more than 1,000 repository IDs, but the CLI configuration currently
 admits installation scopes above that limit. Consequently an otherwise valid
