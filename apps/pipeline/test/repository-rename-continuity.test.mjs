@@ -107,9 +107,19 @@ async function setup(t) {
     [1, 1, 1, 1, 1],
   );
   const proofs = await evidence(h.runtime, board);
+  const expectedProofs = new Map(
+    payloads.map(({ user, node_id, html_url }) => [String(user.id), { artifactId: node_id, publicUrl: html_url }]),
+  );
+  assert.deepEqual(
+    new Map(proofs.map(({ actorId, artifactId, publicUrl }) => [actorId, { artifactId, publicUrl }])),
+    expectedProofs,
+  );
   const rows = await sourceRows(h);
+  assert.deepEqual(
+    rows.map((row) => row.subject_id).sort(),
+    payloads.map((payload) => payload.node_id).sort(),
+  );
   const normalizations = await normalizationRows(h);
-  assert.equal(rows.length, 5);
   assert.equal(normalizations.length, 5);
   const access = (
     await h.db.query(
