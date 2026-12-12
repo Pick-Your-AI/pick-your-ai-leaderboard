@@ -142,8 +142,10 @@ test("both REST paginators skip a valueless first rel and follow an independent 
     },
   });
   const clientItems = await client.scanRest(options);
-  assert.deepEqual([statelessItems, clientItems], [[1, 2], [1, 2]]);
-  assert.deepEqual([statelessCalls, clientCalls], [[options.url, NEXT], [options.url, NEXT]]);
+  assert.deepEqual(statelessItems, [1, 2]);
+  assert.deepEqual(statelessCalls, [options.url, NEXT]);
+  assert.deepEqual(clientItems, [1, 2]);
+  assert.deepEqual(clientCalls, [options.url, NEXT]);
 });
 
 test("client retains quoted pagination across interrupted disk checkpoints and conditional refresh", async (t) => {
