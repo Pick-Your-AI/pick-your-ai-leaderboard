@@ -15,10 +15,13 @@ listed but never scored. Grades live in a separate `grades.json` that points at 
 never edits them. The page publishes a Merkle root over all node ids, so anyone can download
 `graph.json`, re-hash it and compare.
 
-## Run
+## Render from a local cache
 
-    STATE=state python3 gen.py site     # writes site/index.html, board.json, graph.json
-    cp -r brand favicon.svg site/       # brand assets the page links to
+From this directory, point `STATE` at an existing cache. The generator writes
+`index.html`, `board.json`, `graph.json` and, on the first run, `grades.json`.
+
+    BUDGET=0 STATE=state python3 gen.py site
+    cp -r brand favicon.svg gen.py site/
 
 Environment: `ORG` (default `Pick-Your-AI`), `BUDGET` (live API calls per run, default 50),
 `GITHUB_TOKEN` (optional; without it GitHub allows 60 calls an hour, so repos refresh in rotation

@@ -239,17 +239,18 @@ def write(p, s):
 
 
 CSS = """body{font:var(--font-size-lg)/1.5 var(--font-body);background:var(--color-bg);color:var(--color-text);margin:auto;padding:2rem 1.2rem;max-width:1100px}
-a{color:var(--color-link)}a:focus-visible{outline:var(--focus-ring);outline-offset:2px}
+a{color:var(--color-link)}a:focus-visible,.table-scroll:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-offset)}
 h1,h2{font-family:var(--font-display);font-weight:700;letter-spacing:.01em}h1{margin:0;display:flex;align-items:center;gap:.6rem}h1 img{width:36px;height:36px}
 .sub,.d{color:var(--color-text-muted)}.d{font-size:.85em}
 .motto{font-style:italic;color:var(--color-text);border-left:3px solid var(--color-brand);padding:.4rem .9rem;margin:1.2rem 0;background:var(--color-bg-subtle)}
 .cards{display:flex;gap:.8rem;flex-wrap:wrap;margin:1rem 0}.card{background:var(--color-surface);border:1px solid var(--color-border-2);padding:.6rem 1rem;border-radius:8px;color:var(--color-text-muted)}.card b{font-family:var(--font-display);font-size:1.35em;display:block;color:var(--color-text)}
-table{width:100%;border-collapse:collapse;margin-top:1rem}th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid var(--color-border)}
+.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;margin-top:1rem}th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid var(--color-border)}
 tbody tr:hover{background:var(--color-surface-2)}
 th{color:var(--color-text-muted);font-weight:600}td.n{text-align:right;font-family:var(--font-mono)}
 code,.h{font-family:var(--font-mono);font-size:.82em;color:var(--color-text-dim);word-break:break-all}
 tr.bot td{color:var(--color-status-skipped-text)}.rk{color:var(--color-accent);font-weight:700}
 .upd{background:var(--color-surface);border-left:3px solid var(--color-accent);padding:.5rem .9rem;margin:1rem 0}.upd b{color:var(--color-accent)}
+.upd,.rotation a{overflow-wrap:anywhere}
 .tree{font-family:var(--font-mono);white-space:pre;line-height:1.6;color:var(--color-text-muted);overflow-x:auto}"""
 
 KINDS = ["pr", "issue", "commit", "review", "comment"]
@@ -279,10 +280,11 @@ def page(m, board):
 <div class="card"><b>{m['nodes']}</b>hashed nodes</div><div class="card"><b>{m['edges']}</b>edges</div><div class="card"><b>{m['repos_cached']}/{m['repos']}</b>repos in graph</div></div>
 <div class="upd">Last updated <b id="upd" data-ts="{m['generated_ts']}">{m['generated']}</b> <span id="ago" class="d"></span>
 <span class="d"> · rebuilds hourly at :37 · {m['fresh_this_run']} repo(s) refreshed live this run · next in rotation: {e(m['next_repo'])}</span></div>
-<p>Merkle root <code>{m['root']}</code><br><span class="d">generated {m['generated']} · <a href="board.json">board.json</a> · <a href="graph.json">graph.json</a> · <a href="grades.json">grades.json</a> · <a href="LICENSE">0BSD</a> · <a href="gen.py">gen.py</a></span></p>
-<table><thead><tr>{heads}</tr></thead><tbody>{''.join(rows)}</tbody></table>
+<p>Merkle root <code>{m['root']}</code><br><span class="d">generated {m['generated']} · <a href="board.json">board.json</a> · <a href="graph.json">graph.json</a> · <a href="grades.json">grades.json</a> · <a href="gen.py">gen.py</a></span></p>
+<div class="table-scroll" role="region" aria-label="Contributor standings" tabindex="0">
+<table><thead><tr>{heads}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <h2>Rotation</h2><p class="d">GitHub allows {m['budget']} fresh calls per run, so repos refresh in turn, oldest first. Unchanged pages are free (ETag 304).</p>
-<table><thead><tr><th>repo</th><th>last refreshed</th><th>last push on GitHub</th></tr></thead><tbody>{rot}</tbody></table>
+<table class="rotation"><thead><tr><th>repo</th><th>last refreshed</th><th>last push on GitHub</th></tr></thead><tbody>{rot}</tbody></table>
 <script>(()=>{{const now=Date.now()/1000,f=s=>s<90?Math.round(s)+'s':s<5400?Math.round(s/60)+' min':s<172800?Math.round(s/3600)+' h':Math.round(s/86400)+' d';
 const u=document.getElementById('upd');document.getElementById('ago').textContent='('+f(now-u.dataset.ts)+' ago)';
 document.querySelectorAll('[data-ago]').forEach(x=>x.textContent=+x.dataset.ago?f(now-x.dataset.ago)+' ago':'not yet')}})();</script>

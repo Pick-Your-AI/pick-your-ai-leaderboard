@@ -1,3 +1,4 @@
 # Brand-check scope for this prototype (kit decision 0005). Run from the repo root:
-#   python <kit>/scripts/brand_check.py --repo prototypes/contributor-board/site --kit <kit>
+#   python <kit>/scripts/brand_check.py --repo prototypes/contributor-board/site --kit <kit> \
+#     --config prototypes/contributor-board/.brand-check.yml
 checks: [colour, font, font-host, logo, tokens-pin]
