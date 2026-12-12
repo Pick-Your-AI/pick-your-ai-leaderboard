@@ -186,7 +186,7 @@ export function githubDiscussionRevision(value: Record<string, unknown>): string
     .digest("hex");
 }
 
-/** Each completed observation scan retains its own revision even after A → B → A. */
+/** Each completed observation scan retains its own revision even after A â†’ B â†’ A. */
 export function githubSnapshotRevision(fingerprint: string, scanId: string): string {
   return `${fingerprint}.${createHash("sha256").update(scanId).digest("hex").slice(0, 32)}`;
 }
@@ -3140,21 +3140,45 @@ export function parseDeclaredCoauthorTrailers(
   },
 ) {
   if (message.length > 1024 * 1024) throw new Error("Commit message exceeds bounded trailer parser");
-  const names = [...message.matchAll(/^Co-authored-by:\s*([^<\r\n]+?)(?:\s*<[^>\r\n]*>)?\s*$/gim)].map((match) =>
-    match[1]!.trim(),
-  );
-  const coauthors: Array<{ actor: NormalizedGithubActor; verificationReceipt: string }> = [];
+  const names = new Set<string>();
+  for (const match of message.matchAll(
+    /^Co-authored-by:([^<>\r\n\u2028\u2029]*)(?:<[^<>\r\n\u2028\u2029]*>[ \t]*)?$/gim,
+  )) {
+    const name = match[1]!.trim();
+    if (name) names.add(name);
+  }
+  type Coauthor = { actor: NormalizedGithubActor; verificationReceipt: string };
+  const people = new Map<string, Coauthor | null>();
+  for (const { trailerName, actor: source, verificationReceipt } of options.verifiedPeople) {
+    if (!names.has(trailerName) || !text(verificationReceipt)) continue;
+    const previous = people.get(trailerName);
+    // A later duplicate must never resolve a conflict between verified accounts.
+    if (previous === null) continue;
+    const parsed = actor(source);
+    const prior = previous?.actor;
+    if (
+      !parsed ||
+      (prior &&
+        (prior.id !== parsed.id ||
+          prior.kind !== parsed.kind ||
+          (prior.githubNodeId && parsed.githubNodeId && prior.githubNodeId !== parsed.githubNodeId)))
+    ) {
+      people.set(trailerName, null);
+    } else if (!prior || (!prior.githubNodeId && parsed.githubNodeId)) {
+      people.set(trailerName, { actor: parsed, verificationReceipt });
+    }
+  }
+  const coauthors: Coauthor[] = [];
   const assistance: Array<{ model: string; version: string | null }> = [];
   let unresolved = 0;
-  for (const name of new Set(names)) {
+  for (const name of names) {
     const model = options.declaredModels.find((item) => item.trailerName === name);
     if (model) {
       assistance.push({ model: model.model, version: model.version });
       continue;
     }
-    const person = options.verifiedPeople.find((item) => item.trailerName === name && text(item.verificationReceipt));
-    const parsed = person ? actor(person.actor) : null;
-    if (person && parsed) coauthors.push({ actor: parsed, verificationReceipt: person.verificationReceipt });
+    const person = people.get(name);
+    if (person) coauthors.push(person);
     else unresolved++;
   }
   return { coauthors, assistance, unresolvedCount: unresolved };
