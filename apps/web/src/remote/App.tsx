@@ -49,7 +49,7 @@ import { PublishedWindowPicker } from "./PublishedWindows.tsx";
 import { windowStartHref } from "./published-windows.ts";
 import { TimeZoneOptions, WindowBounds } from "../components/DisplayTimeZone.tsx";
 import { FailureDetail } from "./FailureDetail.tsx";
-import { failureTitle, liveDataMissing } from "./failure.ts";
+import { failureTitle, liveDataMissing, pageLinkInvalid } from "./failure.ts";
 import { NotFound } from "./NotFound.tsx";
 import { SiteFooter, SiteHeader } from "./SiteChrome.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
@@ -1103,6 +1103,8 @@ export function RemoteApp() {
   };
   // After a verified read the ordinary failure below also names the last verified snapshot.
   const missing = state.status === "error" && !previousSnapshot && liveDataMissing(state.error) ? state.error : null;
+  const restartPage = state.status === "error" && selected.cursor !== null && pageLinkInvalid(state.error);
+  const restartPin = selected.snapshot ?? previousSnapshot?.snapshotId;
   const header = <SiteHeader path={url.pathname} startHref={startHref} link={link} theme={theme} onTheme={setTheme} />;
   const catalogEntries = state.status === "ready" ? state.registry.metrics : [];
   if (parsed.error?.code === "unknown_page")
@@ -1227,9 +1229,13 @@ export function RemoteApp() {
             )}
             {previousSnapshot && <LastVerifiedSnapshot value={previousSnapshot} />}
             <p>No fixture data or stored personal content is shown after this failure.</p>
-            <button type="button" className="button" onClick={refresh}>
-              Retry this selection
-            </button>{" "}
+            {restartPage ? (
+              restartPin && link(url.pathname, "First page of this snapshot", { snapshot: restartPin, cursor: null })
+            ) : (
+              <button type="button" className="button" onClick={refresh}>
+                Retry this selection
+              </button>
+            )}{" "}
             {link(url.pathname, "Restart from the current publication", { snapshot: null, cursor: null })}
           </section>
         )}

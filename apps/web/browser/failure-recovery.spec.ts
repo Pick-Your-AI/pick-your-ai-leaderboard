@@ -288,6 +288,56 @@ test("a response rejected by the registry cannot replace the last verified snaps
   }
 });
 
+for (const code of ["cursor_expired_refetch", "cursor_policy_changed_refetch"] as const) {
+  test(`${code} lets keyboard users restart the same snapshot under current controls`, async ({ page }) => {
+    const api = await evidenceService(page);
+    try {
+      await page.goto(`${selectedBoard}&snapshot=api-1&tz=Australia%2FSydney`);
+      const next = page.getByRole("link", { name: "Next cursor page", exact: true });
+      await expect(next).toBeVisible();
+      api.next();
+      if (code === "cursor_policy_changed_refetch") {
+        // The service rejects the issued cursor after a change to publication controls.
+        api.suppress();
+      } else {
+        // The fixture service clock is fixed. Model expiry only on the continuation request.
+        await page.route("**/api/v1/boards?**", (route) =>
+          new URL(route.request().url()).searchParams.has("cursor")
+            ? route.fulfill({ status: 410, json: { error: code } })
+            : route.fallback(),
+        );
+      }
+      await next.focus();
+      await page.keyboard.press("Enter");
+      const error = page.getByRole("alert");
+      await expect(error).toContainText(code);
+      await expect(error).not.toContainText("withdrawn");
+      await expect(error.getByRole("button", { name: "Retry this selection" })).toHaveCount(0);
+      await expect(page.getByRole("table")).toHaveCount(0);
+      const restart = error.getByRole("link", { name: "First page of this snapshot", exact: true });
+      await restart.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("region", { name: "Snapshot provenance" })).toContainText("api-1");
+      await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+      const first = api.calls.filter((url) => url.pathname.endsWith("/boards")).at(-1)!;
+      expect(first.searchParams.has("cursor")).toBe(false);
+      expect(Object.fromEntries(first.searchParams)).toMatchObject({
+        snapshot: "api-1",
+        repository: "repo-1",
+        workstream: "triage",
+        actors: "user",
+        metric: "pr_merged",
+        limit: "1",
+      });
+      expect(new URL(page.url()).searchParams.get("tz")).toBe("Australia/Sydney");
+      const rows = page.getByRole("table").getByRole("rowheader");
+      await expect(rows).toHaveText([code === "cursor_policy_changed_refetch" ? "Synthetic API B" : "Synthetic API A"]);
+    } finally {
+      await api.close();
+    }
+  });
+}
+
 test("an initially missing pinned snapshot has no invented data or previous receipt and can restart explicitly", async ({
   page,
 }) => {
@@ -296,6 +346,7 @@ test("an initially missing pinned snapshot has no invented data or previous rece
     await page.goto(`${selectedBoard}&snapshot=missing-snapshot`);
     const error = page.getByRole("alert");
     await expect(error.getByRole("heading", { name: "Selection expired or revoked", exact: true })).toBeVisible();
+    await expect(error.getByRole("link", { name: "First page of this snapshot" })).toHaveCount(0);
     await expect(error.getByRole("heading", { name: "Last verified snapshot", exact: true })).toHaveCount(0);
     await expect(page.getByRole("table")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Synthetic API A", exact: true })).toHaveCount(0);
