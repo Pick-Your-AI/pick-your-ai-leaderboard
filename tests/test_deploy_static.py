@@ -26,6 +26,12 @@ REPO = "Pick-Your-AI/pick-your-ai-leaderboard"
 SHA = "a" * 40
 WORKFLOW_SHA = "b" * 40
 PREPARE_RUN_ID = "987654321"
+FULL_META_CSP = (
+    "default-src &#39;none&#39;; script-src &#39;self&#39;; script-src-attr &#39;none&#39;; "
+    "style-src &#39;self&#39;; img-src &#39;none&#39;; font-src &#39;self&#39;; "
+    "connect-src &#39;self&#39;; object-src &#39;none&#39;; base-uri &#39;none&#39;; "
+    "form-action &#39;self&#39;; frame-src &#39;none&#39;; worker-src &#39;none&#39;"
+)
 
 
 def build_valid_artifact(base: Path) -> Path:
@@ -35,7 +41,8 @@ def build_valid_artifact(base: Path) -> Path:
     (public / "assets" / "index-abc12345.css").write_text("body { margin: 0; }\n", encoding="utf-8")
     (public / "index.html").write_text(
         '<!doctype html>\n<html lang="en"><head>'
-        '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;self&#39;; connect-src &#39;self&#39;">'
+        f'<meta http-equiv="Content-Security-Policy" content="{FULL_META_CSP}">'
+        '<meta name="robots" content="noindex" />'
         '<script type="module" crossorigin src="/assets/index-abc12345.js"></script>'
         '<link rel="stylesheet" crossorigin href="/assets/index-abc12345.css">'
         '</head><body><div id="root"></div></body></html>\n',
@@ -50,6 +57,9 @@ def build_valid_artifact(base: Path) -> Path:
                 "commit": SHA,
                 "builtAt": "2026-12-08T19:00:00.000Z",
                 "version": "0.1.0",
+                "apiBase": "/api/v1",
+                "controlsEnabled": True,
+                "indexingAllowed": False,
             },
             indent=2,
         )
@@ -186,6 +196,10 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
         text = PREPARE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("github.event.workflow_run.path == '.github/workflows/runtime-ci.yml'", text)
         self.assertIn("npm install --global --ignore-scripts npm@12.2.0", text)
+        self.assertIn("VITE_PUBLIC_API_BASE: /api/v1", text)
+        self.assertIn("VITE_PUBLIC_CONTROLS_BASE: /controls", text)
+        self.assertIn("VITE_UI_MODE: api", text)
+        self.assertIn('VITE_ALLOW_INDEXING: "0"', text)
         self.assertIn('rel_posix != ".htaccess"', text)
         self.assertIn("deploy/.htaccess", text)
         self.assertIn('"version.json"', text)
@@ -335,6 +349,7 @@ class VerifyProvenanceTests(unittest.TestCase):
             idx = artifact / "public" / "index.html"
             idx.write_text(
                 '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="">'
+                '<meta name="robots" content="noindex" />'
                 '<script src="/assets/index-abc12345.js"></script></head><body></body></html>\n',
                 encoding="utf-8",
             )
@@ -342,6 +357,106 @@ class VerifyProvenanceTests(unittest.TestCase):
             result = run_verify(artifact)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Content-Security-Policy meta tag", result.stderr)
+
+        # Weakened CSP (extra script-src or extra connect-src origin) and <noscript>-nested CSP must fail.
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            idx = artifact / "public" / "index.html"
+            idx.write_text(
+                idx.read_text(encoding="utf-8").replace(
+                    "connect-src &#39;self&#39;",
+                    "connect-src &#39;self&#39; https://evil.example",
+                ),
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            weak_res = run_verify(artifact)
+            self.assertNotEqual(weak_res.returncode, 0)
+            self.assertIn("Content-Security-Policy meta tag", weak_res.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            idx = artifact / "public" / "index.html"
+            idx.write_text(
+                f'<!doctype html><html><head><noscript><meta http-equiv="Content-Security-Policy" content="{FULL_META_CSP}"></noscript>'
+                '<meta name="robots" content="noindex" />'
+                '<script src="/assets/index-abc12345.js"></script></head><body></body></html>\n',
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            hidden_res = run_verify(artifact)
+            self.assertNotEqual(hidden_res.returncode, 0)
+            self.assertIn("Content-Security-Policy meta tag", hidden_res.stderr)
+
+        # Lowercase Apache CSP header override in .htaccess must be caught even without --expected-htaccess.
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            ht = artifact / "public" / ".htaccess"
+            ht.write_text(
+                ht.read_text(encoding="utf-8") + '\nheader always set content-security-policy "default-src *"\n',
+                encoding="utf-8",
+            )
+            rebuild_provenance_hashes(artifact)
+            lc_res = run_verify(artifact, expected_htaccess=None)
+            self.assertNotEqual(lc_res.returncode, 0)
+            self.assertIn("header-only frame-ancestors CSP", lc_res.stderr)
+
+    def test_validates_version_metadata_and_robots_indexing_consistency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = build_valid_artifact(Path(tmp))
+            idx = artifact / "public" / "index.html"
+            ver_path = artifact / "public" / "version.json"
+
+            # indexingAllowed=True with noindex omitted passes.
+            idx.write_text(
+                idx.read_text(encoding="utf-8").replace('<meta name="robots" content="noindex" />', ""),
+                encoding="utf-8",
+            )
+            ver = json.loads(ver_path.read_text(encoding="utf-8"))
+            ver["indexingAllowed"] = True
+            ver_path.write_text(json.dumps(ver, indent=2) + "\n", encoding="utf-8")
+            rebuild_provenance_hashes(artifact)
+            ok = run_verify(artifact)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            # indexingAllowed=False without noindex fails.
+            ver["indexingAllowed"] = False
+            ver_path.write_text(json.dumps(ver, indent=2) + "\n", encoding="utf-8")
+            rebuild_provenance_hashes(artifact)
+            missing_noindex = run_verify(artifact)
+            self.assertNotEqual(missing_noindex.returncode, 0)
+            self.assertIn("missing robots noindex", missing_noindex.stderr)
+
+            # indexingAllowed=True while noindex is still present fails.
+            idx.write_text(
+                idx.read_text(encoding="utf-8").replace(
+                    "</head>", '<meta name="robots" content="noindex" /></head>'
+                ),
+                encoding="utf-8",
+            )
+            ver["indexingAllowed"] = True
+            ver_path.write_text(json.dumps(ver, indent=2) + "\n", encoding="utf-8")
+            rebuild_provenance_hashes(artifact)
+            unexpected_noindex = run_verify(artifact)
+            self.assertNotEqual(unexpected_noindex.returncode, 0)
+            self.assertIn("contains robots noindex", unexpected_noindex.stderr)
+
+            # Non-boolean controlsEnabled or empty apiBase fails.
+            ver["indexingAllowed"] = False
+            ver["controlsEnabled"] = "yes"
+            ver_path.write_text(json.dumps(ver, indent=2) + "\n", encoding="utf-8")
+            rebuild_provenance_hashes(artifact)
+            bad_bool = run_verify(artifact)
+            self.assertNotEqual(bad_bool.returncode, 0)
+            self.assertIn("controlsEnabled must be a boolean", bad_bool.stderr)
+
+            ver["controlsEnabled"] = True
+            ver["apiBase"] = ""
+            ver_path.write_text(json.dumps(ver, indent=2) + "\n", encoding="utf-8")
+            rebuild_provenance_hashes(artifact)
+            bad_api = run_verify(artifact)
+            self.assertNotEqual(bad_api.returncode, 0)
+            self.assertIn("missing apiBase", bad_api.stderr)
 
     def test_rejects_wrong_sha_repo_or_run_id(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -415,7 +530,8 @@ class VerifyProvenanceTests(unittest.TestCase):
                 (target / "assets" / f"index-{marker}.js").write_text(f"console.log('{marker}');\n", encoding="utf-8")
                 (target / "index.html").write_text(
                     '<!doctype html><html><head>'
-                    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+                    f'<meta http-equiv="Content-Security-Policy" content="{FULL_META_CSP}">'
+                    '<meta name="robots" content="noindex" />'
                     f'<script src="/assets/index-{marker}.js"></script></head>'
                     f'<body><div id="root">{marker}</div></body></html>\n',
                     encoding="utf-8",
@@ -429,6 +545,9 @@ class VerifyProvenanceTests(unittest.TestCase):
                             "commit": sha,
                             "builtAt": "2026-12-08T19:00:00.000Z",
                             "version": "0.1.0",
+                            "apiBase": "/api/v1",
+                            "controlsEnabled": True,
+                            "indexingAllowed": False,
                         }
                     )
                     + "\n",

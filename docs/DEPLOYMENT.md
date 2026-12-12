@@ -18,8 +18,9 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
   │                                  (index.html, .htaccess, version.json,
   │                                   program-directory.json, hashed /assets/*)
   │
-  └── /api/*, /controls/*,          ► Backend gateway / runtime (tracked separately
-      /webhooks/*                     under #48 & docs/hosting-architecture.md;
+  └── /api/v1*, /controls/*,        ► Cloudflare edge proxy Worker (`edge-proxy/`,
+      /webhooks/github                `pickyour-leaderboard-edge`) -> private backend
+                                      origin (`BACKEND_ORIGIN` + `X-Edge-Origin-Secret`;
                                       GoDaddy returns 404 if hit directly)
 ```
 
@@ -35,7 +36,8 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
 | **`leaderboard.pickyour.ai`** | **`~/public_html/leaderboard.pickyour.ai`** | **`~/leaderboard-releases`** |
 
 - **Backend route safety:** `deploy/.htaccess` explicitly returns HTTP `404` for `/api/*`, `/controls/*`, and `/webhooks/*` if any request reaches GoDaddy directly bypassing Cloudflare edge routing — it never falls back to `index.html` for API, contributor-control, or signed webhook paths.
-- **Composed Content-Security-Policy:** `apps/web/vite.config.ts` and `apps/web/security-policy.ts` bake the full `<meta http-equiv="Content-Security-Policy">` (including `connect-src` bound to the exact configured API origin) directly into `index.html`. `deploy/.htaccess` sends **only** the header-only `Content-Security-Policy: frame-ancestors 'none'` so it composes with the embedded meta CSP without introducing a conflicting `connect-src`, alongside `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security: max-age=31536000`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and `Header unset X-Powered-By`.
+- **Composed Content-Security-Policy:** `apps/web/vite.config.ts` and `apps/web/security-policy.ts` bake the full `<meta http-equiv="Content-Security-Policy">` (including `connect-src 'self'` for default `VITE_PUBLIC_API_BASE=/api/v1`) directly into `index.html`, default `VITE_PUBLIC_CONTROLS_BASE=/controls`, reject `VITE_UI_MODE=prototype` and any unexpected `VITE_*` variables before emitting files, and gate `<meta name="robots" content="noindex" />` via `VITE_ALLOW_INDEXING=0|1` (default `0`, keeping `noindex` for dev, staging, and pre-launch builds). `deploy/.htaccess` sends **only** the header-only `Content-Security-Policy: frame-ancestors 'none'` so it composes with the embedded meta CSP without introducing a conflicting `connect-src`, alongside `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security: max-age=31536000`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and `Header unset X-Powered-By`.
+- **Program directory scope:** `apps/web/public/program-directory.json` remains pinned to the reviewed `2026-10-18` organization inventory (`programs/2026-10-18`); see [program-directory.md](program-directory.md#current-scope-audit-checked-2026-12-08) for the pre-launch inventory refresh checklist.
 - **Caching policy:** Content-hashed `/assets/*` HTTP `200` responses are served with `Cache-Control: public, max-age=31536000, immutable` (non-`200` error responses under `/assets/*` are never cached immutably). `index.html`, `version.json`, `program-directory.json`, and all SPA client routes (`/leaderboards/*`, `/contributors/*`, `/contributions/*`, `/activity`, `/methodology/*`, `/coverage`, `/corrections`, `/account`, `/admin`, `/live`, `/start`, `/programs/*`, `/projects/*`, `/prototype`) are served with `Cache-Control: no-cache, must-revalidate`.
 
 ---
@@ -77,7 +79,7 @@ With the workspace `cf` CLI (authenticated via `cf auth login` or a scoped `CLOU
 Cloudflare Universal SSL covers `*.pickyour.ai`. Leave zone SSL mode on **Full (strict)**. If you also want `https://www.leaderboard.pickyour.ai` to redirect at the edge, ensure a certificate/record covers `www.leaderboard.pickyour.ai`; `deploy/.htaccess` redirects `www.leaderboard.pickyour.ai` → `https://leaderboard.pickyour.ai` (`301`) on the origin as well.
 
 > [!IMPORTANT]
-> **URL-capacity and shared-origin boundaries:** Cloudflare's edge caps request URIs at 32 KiB and GoDaddy shared Apache defaults to an 8 KiB `LimitRequestLine`, which applies to SPA deep-link query strings as well as `/api/*`. Consequently, GoDaddy + Cloudflare serves standard-scope static UI only and does **not** satisfy the 48 KiB maximum-scope URL capacity gate in [hosting-architecture.md](hosting-architecture.md#ingress-must-preserve-the-supported-url-capacity) required before full public launch (`#131`). Additionally, shared cPanel hosting cannot restrict port 80/443 exclusively to Cloudflare IPs, so do not rely on Cloudflare Access alone to keep static frontend assets confidential.
+> **URL-capacity and shared-origin boundaries:** Cloudflare's edge caps request URIs at 32 KiB (32,768 bytes) and GoDaddy shared Apache defaults to an 8 KiB `LimitRequestLine`, which applies to SPA deep-link query strings as well as `/api/*`. Consequently, GoDaddy + Cloudflare serves standard-scope static UI only and does **not** satisfy the 48 KiB maximum-scope URL capacity gate in [hosting-architecture.md](hosting-architecture.md#addendum-2026-12-08-cloudflare-proxied-split-vs-48-kib-uri-ceiling-adr) without an explicit contract decision before full public launch (`#131`). Additionally, although Apache `.htaccess` can reject non-Cloudflare IPs via `CONN_REMOTE_ADDR`, shared cPanel hosting terminates TCP/TLS directly on port 80/443 without a network firewall, so never rely on Cloudflare Access alone to keep static frontend assets confidential.
 
 ### 3. GitHub Actions `production` environment
 

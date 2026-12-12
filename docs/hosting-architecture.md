@@ -132,6 +132,72 @@ maximum valid scopes, cursor pagination, oversized targets and oversized headers
 Actual staging DNS/TLS/proxy readback is a release gate, not established by this
 configuration proposal.
 
+## Addendum (2026-12-08): Cloudflare proxied split vs. 48 KiB URI ceiling (ADR)
+
+Status: **Proposed contract reconciliation (pending owner decision before live cutover)**.
+Neither `apps/service/src/app.ts` nor `apps/service/test/public-scope-capacity.test.mjs`
+has been weakened by this addendum; the existing 48 KiB / 100-project test suite remains
+enforced until an option below is explicitly approved.
+
+### Context
+
+The repository now includes:
+
+- GoDaddy cPanel static web hosting (`deploy/.htaccess`, `scripts/deploy/remote-release.sh`,
+  and `.github/workflows/deploy-static.yml`, documented in [DEPLOYMENT.md](DEPLOYMENT.md)),
+  matching `pickyour.ai` and `voicedemo.pickyour.ai` on origin `107.180.118.46`, and
+- A same-origin Cloudflare edge proxy Worker ([edge-proxy/cloudflare.config.ts](../edge-proxy/cloudflare.config.ts),
+  [edge-proxy/src/index.ts](../edge-proxy/src/index.ts)) mounted on the `pickyour.ai` zone for
+  `leaderboard.pickyour.ai/api/v1*`, `leaderboard.pickyour.ai/controls/*`, and
+  `leaderboard.pickyour.ai/webhooks/github`, forwarding matched requests to a private
+  `BACKEND_ORIGIN` authenticated with `X-Edge-Origin-Secret`.
+
+Splitting static traffic (GoDaddy origin) and dynamic backend routes (Cloudflare Worker ->
+private Node.js backend) on the single `https://leaderboard.pickyour.ai` origin requires
+`leaderboard.pickyour.ai` to be **proxied through Cloudflare** (orange cloud). Cloudflare's
+edge enforces a documented **32 KiB (32,768-byte) URI ceiling** (`HTTP 414 URI Too Long`)
+upstream of Workers, whereas `apps/service` currently enforces **48 KiB (49,152 bytes)** to
+cover 100 simultaneous worst-case 128-character percent-encoded `project` IDs plus bounded
+optional query fields.
+
+### Measured byte budgets (verified 2026-12-08)
+
+Measured directly against `packages/contracts` (`canonicalPublicScope` + `publicScopeParameters`)
+and the upper-bound witness in [public-scope-capacity.test.mjs](../apps/service/test/public-scope-capacity.test.mjs):
+
+| Scope / worst-case input | `project` count | Board URL (`/api/v1/boards`) | Upper-bound target (all optional params + 2,048 B cursor) | Fits Cloudflare 32 KiB (32,768 B)? |
+| --- | ---: | ---: | ---: | --- |
+| Current contract worst-case (128-char 3× encoded IDs) | 100 | 40,767 B (v3) / 40,667 B (v2) | 46,024 B | No (exceeds 32,768 B; returns edge 414) |
+| Reduced contract worst-case (128-char 3× encoded IDs) | 64 | 26,835 B | 32,092 B | Marginal (676 B request-line margin) |
+| Reduced contract worst-case (128-char 3× encoded IDs) | 60 | 25,287 B | 30,544 B | Yes (2,224 B margin below 32,768 B) |
+| Reduced contract worst-case (128-char 3× encoded IDs) | 56 | 23,739 B | 28,996 B | Yes (3,772 B margin; fits a 30 KiB cap) |
+| Realistic GitHub Project v2 IDs (`PVT_kwDO...`, 32 unencoded chars) | 100 | 3,793 B | 9,050 B | Yes (well under 32 KiB in normal use) |
+
+### Options compared
+
+| Dimension | Option (a): Lower contract ceiling to fit Cloudflare 32 KiB (GoDaddy + Cloudflare Worker split) | Option (b): Keep 48 KiB / 100-project contract (DNS-only direct nginx origin) |
+| --- | --- | --- |
+| DNS proxy mode | **Proxied** (`A` -> `107.180.118.46`, orange cloud) in `pickyour.ai` zone | **DNS-only** (grey cloud) `A` -> DigitalOcean Droplet IP running nginx (`large_client_header_buffers 4 64k`) |
+| Static hosting | Reuses existing GoDaddy cPanel SSH/rsync pipeline (`deploy-static.yml`) | Served directly from Droplet nginx alongside the single Node.js 24 runtime |
+| Backend routing | Cloudflare Worker (`pickyour-leaderboard-edge`) routes `/api/v1*`, `/controls/*`, `/webhooks/github` to private `BACKEND_ORIGIN` with `X-Edge-Origin-Secret` | nginx routes static assets and loopback listeners on the same host (no extra edge hop) |
+| TLS & DDoS edge | Cloudflare Universal SSL (`*.pickyour.ai`) + Cloudflare L7 DDoS/WAF + cPanel AutoSSL (Full strict) | Direct ACME/Let's Encrypt on nginx + DigitalOcean L3/L4 DDoS protection only |
+| Worst-case URI ceiling | **30 KiB (30,720 B) or 32 KiB (32,768 B)** with max **56–60** simultaneous `project` IDs (3.3×–3.5× the 17 Pick-Your-AI GitHub Projects observed on 2026-12-08) | **48 KiB (49,152 B)** with up to **100** simultaneous worst-case percent-encoded `project` IDs |
+| Required code/test changes if chosen | **Requires explicit approval first:** update project limit in `packages/contracts`, `requestTargetByteLimit` in `apps/service/src/app.ts`, preview cap in `apps/web/vite.config.ts`, and capacity assertions in `apps/service/test/public-scope-capacity.test.mjs` + web/contract tests | No contract/test weakening; retire or hold GoDaddy static + Cloudflare edge-proxy deployment in favor of direct nginx hosting |
+
+### Decision rule before production cutover
+
+1. **Before backend launch (static-only or staged behind Cloudflare):** keep the GoDaddy +
+   Cloudflare proxied topology ready with `edge-proxy/` tested and `apps/service` tests
+   unchanged until the project owner explicitly approves Option (a) or Option (b).
+2. **If Option (a) is approved:** land a dedicated, reviewed contract PR lowering the
+   simultaneous `project` ceiling to **60** (or **56** with a 30 KiB service target cap) and
+   updating `apps/service/src/app.ts`, `packages/contracts`, `apps/web/vite.config.ts`, and
+   `apps/service/test/public-scope-capacity.test.mjs` together, then verify live maximum-scope
+   requests through Cloudflare edge without triggering HTTP 414.
+3. **If Option (b) is approved:** switch `leaderboard.pickyour.ai` to DNS-only pointing at
+   the nginx Droplet (`large_client_header_buffers 4 64k`), serve built `apps/web/dist` directly
+   from nginx, and validate live 40,767-byte maximum-scope URLs over HTTP/1.1 and HTTP/2.
+
 ## Public routes, network and secrets
 
 Expose only the HTTPS gateway and its required certificate-validation/redirect

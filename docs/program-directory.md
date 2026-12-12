@@ -76,3 +76,36 @@ accessible-journey evidence, together with the approved source scopes used for
 any real contribution claim. The existing native field vocabularies and Project
 hierarchy stay authoritative; no new leaderboard planning schema is installed
 by this frontend change.
+
+## Current scope audit (checked 2026-12-08)
+
+`apps/web/public/program-directory.json` intentionally remains pinned to the
+reviewed `2026-10-18` organization inventory
+([`planning/organization-inventory-2026-10-18.json`](../planning/organization-inventory-2026-10-18.json)),
+and the `/programs` UI displays that exact `observedOn` date (`2026-10-18`) and
+links directly to the pinned inventory plus an unboarded organization-wide view.
+
+Live read-only verification against public `Pick-Your-AI` GitHub metadata on
+**2026-12-08** confirmed:
+
+- All five configured Project node IDs (`#1`–`#5`) and all four linked
+  repository numeric IDs (`1421934086`, `1422238606`, `1422897313`,
+  `1422897390`) remain valid and active.
+- Repository `1422238606` was renamed from `pickyour.ai` to
+  `pick-your-ai-website`, and Projects `#1`–`#5` display titles were updated in
+  GitHub Projects (stable numeric IDs and node IDs are unchanged).
+- Additional public `Pick-Your-AI` repositories (including
+  `pick-your-ai-leaderboard`, `pick-your-ai-voice-builder`, and newer research
+  and platform repos) and public GitHub Projects (`#6`–`#17`, including Project
+  `#6` `Pick Your AI — Development — Contributor Leaderboard`) were created
+  after `2026-10-18`.
+
+- `apps/web/public/program-directory.json`'s `sourceUrl` still points to the
+  pre-rename repository slug `Pick-Your-AI/leaderboard-pick-your-ai` at the
+  pinned `2026-10-18` commit; update it alongside the refreshed inventory.
+
+Before public launch acceptance (`#131`), refresh `apps/web/public/program-directory.json`
+from a newly captured, reviewed dated organization inventory commit if those
+newer public programs and updated display names should appear in `/programs`;
+until then, `program-directory.json` accurately states its `2026-10-18` scope
+and unboarded work remains discoverable through the organization-wide link.

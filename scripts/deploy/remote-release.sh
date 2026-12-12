@@ -67,17 +67,31 @@ validate_dir() {
   local dir="$1" sha="$2"
   [ ! -L "$dir" ] && [ -d "$dir" ] || die "release $sha not found on host"
 
-  python3 - "$dir" "$sha" <<'PY' || die "release $sha validation failed"
+  python3 -I - "$dir" "$sha" <<'PY' || die "release $sha validation failed"
 from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
 import stat
 import sys
+from urllib.parse import urlparse
 
 root = Path(sys.argv[1])
 sha = sys.argv[2]
 asset_ref_re = re.compile(r"""/assets/[^"' >)]+""")
+required_csp = {
+    "default-src": "'none'",
+    "script-src": "'self'",
+    "script-src-attr": "'none'",
+    "style-src": "'self'",
+    "img-src": "'none'",
+    "font-src": "'self'",
+    "object-src": "'none'",
+    "base-uri": "'none'",
+    "form-action": "'self'",
+    "frame-src": "'none'",
+    "worker-src": "'none'",
+}
 
 if root.is_symlink() or not root.is_dir():
     raise SystemExit("release directory is missing or a symlink")
@@ -108,23 +122,42 @@ if not js_assets:
 index_html = files["index.html"].read_text(encoding="utf-8")
 
 
-class CspMetaParser(HTMLParser):
+class DocumentMetaParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.csp_values = []
+        self.robots_values = []
+        self._in_head = False
+        self._ignored_depth = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag.lower() != "meta":
+        lower = tag.lower()
+        if lower == "head":
+            self._in_head = True
+            return
+        if lower in ("noscript", "template"):
+            self._ignored_depth += 1
+            return
+        if not self._in_head or self._ignored_depth > 0 or lower != "meta":
             return
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         if attr_map.get("http-equiv", "").lower() == "content-security-policy":
             self.csp_values.append(attr_map.get("content", ""))
+        if attr_map.get("name", "").lower() == "robots":
+            self.robots_values.append(attr_map.get("content", ""))
+
+    def handle_endtag(self, tag):
+        lower = tag.lower()
+        if lower == "head":
+            self._in_head = False
+        elif lower in ("noscript", "template") and self._ignored_depth > 0:
+            self._ignored_depth -= 1
 
 
-parser = CspMetaParser()
+parser = DocumentMetaParser()
 parser.feed(index_html)
-if not any("default-src 'none'" in val for val in parser.csp_values):
-    raise SystemExit("index.html missing valid embedded Content-Security-Policy meta tag")
+if len(parser.csp_values) != 1:
+    raise SystemExit(f"index.html must contain exactly one <head> Content-Security-Policy meta tag, found {len(parser.csp_values)}")
 
 raw_refs = sorted(set(asset_ref_re.findall(index_html)))
 if not raw_refs:
@@ -138,13 +171,13 @@ for ref in raw_refs:
         raise SystemExit(f"index.html references missing asset: {ref}")
 
 htaccess_lines = [
-    line.strip()
+    " ".join(line.strip().split())
     for line in files[".htaccess"].read_text(encoding="utf-8").splitlines()
     if line.strip() and not line.strip().startswith("#")
 ]
 csp_headers = [
     line for line in htaccess_lines
-    if line.startswith("Header ") and "Content-Security-Policy" in line
+    if re.match(r"^header\s+", line, re.IGNORECASE) and "content-security-policy" in line.lower()
 ]
 if csp_headers != ['Header always set Content-Security-Policy "frame-ancestors \'none\'"']:
     raise SystemExit(f".htaccess must contain only header-only frame-ancestors CSP, found: {csp_headers}")
@@ -152,14 +185,54 @@ if "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]" not in htaccess_li
     raise SystemExit(".htaccess missing active case-insensitive backend 404 isolation rule")
 
 v = json.loads(files["version.json"].read_text(encoding="utf-8"))
-assert v.get("app") == "pick-your-ai-leaderboard", f"unexpected app {v.get('app')}"
-assert v.get("commit") == sha, f"commit {v.get('commit')} != {sha}"
-for k in ("builtAt", "version"):
-    assert isinstance(v.get(k), str) and v[k].strip(), f"missing {k}"
+if not isinstance(v, dict):
+    raise SystemExit("version.json must be a JSON object")
+if v.get("app") != "pick-your-ai-leaderboard":
+    raise SystemExit(f"unexpected app {v.get('app')}")
+if v.get("commit") != sha:
+    raise SystemExit(f"commit {v.get('commit')} != {sha}")
+for k in ("builtAt", "version", "apiBase"):
+    if not isinstance(v.get(k), str) or not v[k].strip():
+        raise SystemExit(f"missing {k}")
+for k in ("controlsEnabled", "indexingAllowed"):
+    if type(v.get(k)) is not bool:
+        raise SystemExit(f"{k} must be boolean")
+
+directives = {}
+for raw_part in parser.csp_values[0].split(";"):
+    part = raw_part.strip()
+    if not part:
+        continue
+    tokens = part.split()
+    name = tokens[0].lower()
+    if name in directives:
+        raise SystemExit(f"duplicate CSP directive {name}")
+    directives[name] = " ".join(tokens[1:])
+api_base = v["apiBase"]
+if api_base.startswith("https://"):
+    parsed = urlparse(api_base)
+    if not parsed.hostname:
+        raise SystemExit(f"invalid HTTPS apiBase {api_base}")
+    connect_src = f"'self' https://{parsed.netloc}"
+else:
+    connect_src = "'self'"
+if directives != {**required_csp, "connect-src": connect_src}:
+    raise SystemExit("index.html embedded Content-Security-Policy meta directives do not match expected production policy")
+
+has_noindex = any(
+    "noindex" in [token.strip().lower() for token in val.split(",")]
+    for val in parser.robots_values
+)
+if v["indexingAllowed"] and has_noindex:
+    raise SystemExit("index.html has robots noindex while indexingAllowed=true")
+if not v["indexingAllowed"] and not has_noindex:
+    raise SystemExit("index.html missing robots noindex while indexingAllowed=false")
 
 pd = json.loads(files["program-directory.json"].read_text(encoding="utf-8"))
-assert pd.get("schemaVersion") == "program-directory/v1", f"unexpected program-directory schema {pd.get('schemaVersion')}"
-assert isinstance(pd.get("programs"), list) and len(pd["programs"]) > 0, "empty programs list"
+if not isinstance(pd, dict) or pd.get("schemaVersion") != "program-directory/v1":
+    raise SystemExit(f"unexpected program-directory schema {pd.get('schemaVersion') if isinstance(pd, dict) else type(pd)}")
+if not isinstance(pd.get("programs"), list) or len(pd["programs"]) == 0:
+    raise SystemExit("empty programs list")
 PY
 }
 
@@ -180,6 +253,8 @@ case "$cmd" in
     else
       mkdir -p "$staging"
     fi
+    # Refresh staging mtime so a concurrent prune cannot delete an active upload seeded from an old release.
+    touch "$staging"
     echo "$staging"
     ;;
   finalize)
@@ -197,9 +272,9 @@ case "$cmd" in
     fi
     mv "$staging" "$RELEASES/$sha"
     if [ -e "$old_backup" ]; then
-      if [ "$cur" = "$sha" ] && [ ! -L "$old_backup" ] && [ -d "$old_backup" ]; then
+      if [ "$cur" = "$sha" ] && [ ! -L "$old_backup" ] && [ -d "$old_backup" ] && [ ! -e "$RELEASES/.replaced-$sha" ]; then
         # Preserve the currently live build so auto-restore can revert a broken rebuild of the same SHA.
-        rm -rf "${RELEASES:?}/.replaced-$sha"
+        # Keep any pre-existing .replaced-$sha if finalize is run multiple times before activation.
         mv "$old_backup" "$RELEASES/.replaced-$sha"
       else
         rm -rf "$old_backup"
