@@ -305,6 +305,37 @@ class PublicationTests(unittest.TestCase):
                 self.assertNotIn("secret-marker", result.stderr)
                 self.assertEqual(payload, publication_file.read_text())
 
+    def test_invalid_receipts_stop_before_reading_inventory(self):
+        root = Path(self.temp.name)
+        publication = root / "publication.json"
+        missing = root / "private-inventory.json"
+        self.path.write_text("unchanged journal")
+        args = [sys.executable, str(ROOT / "scripts/publish_plan.py"), "--inventory", str(missing),
+                "--publication", str(publication)]
+        for value, reason in [
+            ([], "Publication record must be an object"),
+            ({"repository_url": REPO, "issue_urls": []}, "Historical issue bindings"),
+            ({"repository_url": REPO, "issue_urls": {"LB": "private-value"}}, "historical issue binding"),
+        ]:
+            with self.subTest(reason=reason):
+                publication.write_text(json.dumps(value))
+                before = {p.name: p.read_bytes() for p in root.iterdir()}
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(2, result.returncode)
+                self.assertEqual("", result.stdout)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn("private-", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in root.iterdir()})
+
+    def test_issue_number_conversion_failure_uses_domain_error(self):
+        limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+        if not limit:
+            self.skipTest("interpreter has no integer string conversion limit")
+        url = REPO + "/issues/" + "9" * (limit + 1)
+        with self.assertRaisesRegex(PublicationError, "historical issue binding"):
+            publication_bindings({"issue_urls": {"LB": url}}, self.specs, REPO)
+
     def test_wrong_native_parent_or_root_parent_never_reparents(self):
         self.apply()
         for index, parent in [(0, 2), (1, 999), (2, 1)]:
