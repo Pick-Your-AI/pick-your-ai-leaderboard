@@ -1229,14 +1229,16 @@ export function RemoteApp() {
             )}
             {previousSnapshot && <LastVerifiedSnapshot value={previousSnapshot} />}
             <p>No fixture data or stored personal content is shown after this failure.</p>
-            {restartPage ? (
-              restartPin && link(url.pathname, "First page of this snapshot", { snapshot: restartPin, cursor: null })
-            ) : (
-              <button type="button" className="button" onClick={refresh}>
-                Retry this selection
-              </button>
-            )}{" "}
-            {link(url.pathname, "Restart from the current publication", { snapshot: null, cursor: null })}
+            <div className="button-row">
+              {restartPage ? (
+                restartPin && link(url.pathname, "First page of this snapshot", { snapshot: restartPin, cursor: null })
+              ) : (
+                <button type="button" className="button" onClick={refresh}>
+                  Retry this selection
+                </button>
+              )}
+              {link(url.pathname, "Restart from the current publication", { snapshot: null, cursor: null })}
+            </div>
           </section>
         )}
         {meta && <Meta value={meta} selected={selected} />}

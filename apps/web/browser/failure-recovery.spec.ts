@@ -338,6 +338,27 @@ for (const code of ["cursor_expired_refetch", "cursor_policy_changed_refetch"] a
   });
 }
 
+test("a controls change during a CSV download offers a fresh first page at the displayed pin", async ({ page }) => {
+  const api = await evidenceService(page);
+  try {
+    await page.goto(`${selectedBoard}&snapshot=api-1`);
+    await page.getByRole("link", { name: "Next cursor page", exact: true }).click();
+    await expect(page.getByRole("rowheader")).toHaveText(["Synthetic API B"]);
+    api.next();
+    api.suppress();
+    await page.getByRole("button", { name: "Download current CSV page" }).click();
+    const error = page.getByRole("alert");
+    await expect(error).toContainText("cursor_policy_changed_refetch");
+    await expect(page.getByRole("table")).toHaveCount(0);
+    await error.getByRole("link", { name: "First page of this snapshot" }).click();
+    await expect(page.getByRole("region", { name: "Snapshot provenance" })).toContainText("api-1");
+    await expect(page.getByRole("rowheader")).toHaveText(["Synthetic API B"]);
+    expect(new URL(page.url()).searchParams.has("cursor")).toBe(false);
+  } finally {
+    await api.close();
+  }
+});
+
 test("an initially missing pinned snapshot has no invented data or previous receipt and can restart explicitly", async ({
   page,
 }) => {

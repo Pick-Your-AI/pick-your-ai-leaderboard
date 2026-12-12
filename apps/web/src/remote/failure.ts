@@ -6,8 +6,10 @@ import type { ReadFailure } from "./client.ts";
  */
 export const liveDataMissing = (error: ReadFailure) => error.code === "http_404";
 
-export const pageLinkInvalid = (error: ReadFailure) =>
-  error.status === 410 && (error.code === "cursor_expired_refetch" || error.code === "cursor_policy_changed_refetch");
+export const pageLinkCode = (code: unknown) =>
+  code === "cursor_expired_refetch" || code === "cursor_policy_changed_refetch";
+
+export const pageLinkInvalid = (error: ReadFailure) => error.status === 410 && pageLinkCode(error.code);
 
 export function failureTitle(error: ReadFailure): string {
   if (liveDataMissing(error)) return "Live data isn’t available yet";
