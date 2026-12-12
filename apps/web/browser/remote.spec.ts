@@ -1427,6 +1427,9 @@ test("automatic API batches coalesce only unstarted heads and give each applied 
   const fourth = await holdSnapshotRead(page, "api-4");
   try {
     await view.follow.check();
+    // Move the pointer off the updates region: Follow holds while the pointer is inside it,
+    // and whether the parked mouse counts as inside depends on layout timing.
+    await page.mouse.move(0, 0);
     view.api.next();
     await view.refresh();
     await second.requested;
@@ -1479,6 +1482,9 @@ test("a slow API batch starts the next announcement interval only after its matc
   const third = await holdSnapshotRead(page, "api-3");
   try {
     await view.follow.check();
+    // Move the pointer off the updates region: Follow holds while the pointer is inside it,
+    // and whether the parked mouse counts as inside depends on layout timing.
+    await page.mouse.move(0, 0);
     view.api.next();
     await view.refresh();
     await second.requested;

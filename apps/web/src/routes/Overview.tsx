@@ -65,7 +65,7 @@ export function OverviewPage() {
 
   return (
     <>
-      <PageHeader eyebrow="PickYour.AI organization" title="Contributions, with evidence">
+      <PageHeader eyebrow="Pick Your AI organization" title="Contributions, with evidence">
         <p>
           Many kinds of work, each on its own board with its own unit and source proof. There is no overall score. Every
           family below has equal weight.
