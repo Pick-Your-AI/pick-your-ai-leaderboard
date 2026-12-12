@@ -196,8 +196,8 @@ export function nextRestLink(linkHeader: string | null | undefined): string | un
       // Anchor changes the link context. Without validating that context,
       // never follow it for pagination, regardless of parameter order.
       if (/^\s*anchor\s*(?:=|$)/i.test(parameter)) hasAnchor = true;
-      // The first rel assignment is authoritative, including when malformed.
-      if (foundRel || !/^\s*rel\s*=/i.test(parameter)) continue;
+      // The first rel parameter is authoritative, even if it has no usable value.
+      if (foundRel || !/^\s*rel\s*(?:=|$)/i.test(parameter)) continue;
       foundRel = true;
       const rel = parameter.match(/^\s*rel\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^\s;"]+))\s*$/i);
       if (!rel) continue;

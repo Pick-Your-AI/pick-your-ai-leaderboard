@@ -25,6 +25,10 @@ for (const [name, value, expected] of [
   ["comma and semicolon inside the URI", `<${NEXT}&filter=a,b;c>; rel=next`, `${NEXT}&filter=a,b;c`],
   ["relation text inside a quoted title", `<${NEXT}>; title="ignore; rel=next ; this"; rel=prev`, undefined],
   ["first duplicate relation remains authoritative", `<${NEXT}>; rel=prev; rel=next`, undefined],
+  ["valueless first rel cannot be overridden", `<${NEXT}>; rel; rel=next`, undefined],
+  ["valueless first rel with case and whitespace cannot be overridden", `<${NEXT}>; ReL\t ; rel=next`, undefined],
+  ["a later valueless rel leaves a valid first rel intact", `<${NEXT}>; rel=next; rel`, NEXT],
+  ["similarly named valueless extension is not rel", `<${NEXT}>; rel_hint; rel=next`, NEXT],
   ["unquoted registered relation is case-insensitive", `<${NEXT}>; rel=NEXT`, NEXT],
   ["quoted registered relation is case-insensitive", `<${NEXT}>; rel="prev NeXt"`, NEXT],
   ["quoted HTAB is not an SP separator", `<${NEXT}>; rel="prev\tnext"`, undefined],
@@ -109,6 +113,37 @@ test("stateless REST pagination follows the real relation after quoted title tex
   );
   assert.deepEqual(items, [1, 2]);
   assert.deepEqual(calls, [options.url, NEXT]);
+});
+
+test("both REST paginators skip a valueless first rel and follow an independent next link", async (t) => {
+  const ignored = `${ORIGIN}/issues?page=3`;
+  const link = `<${ignored}>; rel; rel=next, <${NEXT}>; rel=next`;
+  const page = (url, calls) => {
+    calls.push(url);
+    if (url === options.url) return { items: [1], link };
+    return { items: [url === NEXT ? 2 : 3] };
+  };
+  const statelessCalls = [];
+  const statelessItems = await paginateRest(options.url, async (url) => page(url, statelessCalls), {
+    apiOrigin: ORIGIN,
+    maxPages: 3,
+  });
+
+  const directory = await mkdtemp(join(tmpdir(), "leaderboard-link-bare-rel-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const clientCalls = [];
+  const client = new GithubReadClient({
+    apiOrigin: ORIGIN,
+    token: async () => undefined,
+    checkpoints: new FileCheckpointStore(directory),
+    fetch: async (url) => {
+      const { items, link } = page(url, clientCalls);
+      return response(items, link ? { link } : {});
+    },
+  });
+  const clientItems = await client.scanRest(options);
+  assert.deepEqual([statelessItems, clientItems], [[1, 2], [1, 2]]);
+  assert.deepEqual([statelessCalls, clientCalls], [[options.url, NEXT], [options.url, NEXT]]);
 });
 
 test("client retains quoted pagination across interrupted disk checkpoints and conditional refresh", async (t) => {
