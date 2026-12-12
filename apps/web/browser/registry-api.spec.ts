@@ -93,6 +93,26 @@ test("deferred and unknown definitions stay honest without a live board read", a
   }
 });
 
+test("a method page follows an edited metric and restarts from an invalid selection", async ({ page }) => {
+  const service = await catalogService(page);
+  try {
+    await page.goto("/methodology/pr_opened?ui=api");
+    await page.getByText("Exact scope and snapshot", { exact: true }).click();
+    await page.getByLabel("metric", { exact: true }).fill("review_wait");
+    await page.getByRole("button", { name: "Read exact scope", exact: true }).click();
+    await expect(page).toHaveURL(/\/methodology\/review_wait\?.*metric=review_wait/);
+    await expect(page.getByText("n=0 => unavailable; never 0 hours.")).toBeVisible();
+
+    await page.goto("/methodology/review_wait?ui=api&actors=invalid");
+    await expect(page.getByRole("alert")).toContainText("invalid_actor_filter");
+    await page.getByRole("link", { name: "Restart from the current publication", exact: true }).click();
+    await expect(page.getByText("n=0 => unavailable; never 0 hours.")).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  } finally {
+    await service.close();
+  }
+});
+
 test("method sheets expose served denominator limits and source qualification without a snapshot", async ({ page }) => {
   const service = await catalogService(page, false, (registry) => {
     registry.metrics.find((metric) => metric.id === "pr_accepted_rate")!.definition.denominator.zero_behavior =
