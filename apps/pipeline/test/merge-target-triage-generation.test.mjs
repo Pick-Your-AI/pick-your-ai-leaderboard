@@ -30,7 +30,7 @@ const policy = (metricId) => ({
   minimumSamples: 1,
   rank: false,
 });
-function provider(known) {
+function provider(known, setupClockOffsetMs) {
   const mergedAt = iso(Date.now() - 86400_000),
     updatedAt = iso(Date.now() - 3600_000);
   const repository = { id: 2, node_id: "R_BRANCH_FIXTURE", full_name: slug, private: false, default_branch: "main" };
@@ -49,7 +49,7 @@ function provider(known) {
     base: { ref: "today-retargeted-main", repo: repository },
     user: { id: 101 + index, node_id: `U_BRANCH_${index}`, login: `synthetic-branch-${index}`, type: "User" },
   }));
-  const state = { known, clock: iso(Date.now() + 10_000), graphql: 0, calls: [], forbid: false };
+  const state = { known, clock: iso(Date.now() + setupClockOffsetMs), graphql: 0, calls: [], forbid: false };
   const client = new components.github.GithubReadClient({
     apiOrigin: "https://api.synthetic.invalid",
     token: async () => "synthetic-token",
@@ -103,7 +103,7 @@ function provider(known) {
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
     },
   });
-  return { client, payloads, state, now: () => state.clock };
+  return { client, payloads, state, now: () => iso(Math.max(Date.now(), Date.parse(state.clock))) };
 }
 
 const triageVersion = components.github.triageMetadataNormalizationVersion;
@@ -150,8 +150,8 @@ function combine(output, additional) {
     reasons: [...output.reasons, ...additional.reasons],
   };
 }
-async function setup(t, { includeField = false, faultAfterFreeze = true } = {}) {
-  const p = provider(true);
+async function setup(t, { includeField = false, faultAfterFreeze = true, setupClockOffsetMs = 10_000 } = {}) {
+  const p = provider(true, setupClockOffsetMs);
   const custom = { calls: 0, triageNoops: 0 };
   const h = await harness(t, {
     memoryDatabase: true,
@@ -394,5 +394,34 @@ test("an obsolete selected triage declaration blocks frozen merge confirmation a
   await assertPublished(fixture, await runtime.runOnce());
   assert.deepEqual(await caches(h), frozen.before);
   assert.deepEqual(p.state.calls, frozen.calls);
+  assert.equal(custom.calls, 5);
+});
+
+test("a stale setup clock retains newly observed mixed triage rows through frozen replay", async (t) => {
+  const fixture = await setup(t, { includeField: true, setupClockOffsetMs: -60_000 });
+  const { h, p, runtime, custom } = fixture;
+  await assert.rejects(runtime.runOnce(), /synthetic_stop_after_merge_triage_capture_freeze/);
+  const [scan] = (await h.db.query("SELECT observation_cutoff FROM leaderboard_pipeline.scan_continuations")).rows;
+  const [observed] = (
+    await h.db.query(
+      "SELECT count(*)::int AS total, count(*) FILTER (WHERE observed_at <= $1)::int AS within_cutoff, min(observed_at)::text AS first_observed, max(observed_at)::text AS last_observed FROM leaderboard_ingestion.source_facts",
+      [scan.observation_cutoff],
+    )
+  ).rows;
+  assert.equal(observed.total, 5);
+  assert.ok(Date.parse(observed.first_observed) > Date.parse(p.state.clock));
+  assert.equal(
+    observed.within_cutoff,
+    5,
+    JSON.stringify({ setupClock: p.state.clock, cutoff: scan.observation_cutoff, observed }),
+  );
+  const before = await caches(h);
+  assertMixedRows(before, true);
+  const calls = [...p.state.calls];
+  p.state.forbid = true;
+  const { publication } = await assertPublished(fixture, await runtime.runOnce());
+  await assertPrivateReplay(fixture, publication);
+  assert.deepEqual(await caches(h), before);
+  assert.deepEqual(p.state.calls, calls);
   assert.equal(custom.calls, 5);
 });
