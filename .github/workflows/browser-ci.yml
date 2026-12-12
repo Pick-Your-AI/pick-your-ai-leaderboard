@@ -38,7 +38,9 @@ jobs:
       - name: Check synthetic browser journeys and resource bounds
         run: npm run test:browser
       - name: Repeat prototype focus and follow-clock regression
-        run: npx --no-install playwright test --config apps/web/playwright.config.ts apps/web/browser/public.spec.ts --grep 'manual prototype snapshot application|automatic prototype follow preserves' --repeat-each=5
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ github.workspace }}/playwright-report-prototype-repeat
+        run: npx --no-install playwright test --config apps/web/playwright.config.ts apps/web/browser/public.spec.ts --grep 'manual prototype snapshot application|automatic prototype follow preserves' --repeat-each=5 --output test-results/browser-prototype-repeat
       - name: Retain synthetic browser evidence
         if: always()
         timeout-minutes: 2
@@ -47,7 +49,9 @@ jobs:
           name: synthetic-browser-evidence
           path: |
             playwright-report/
+            playwright-report-prototype-repeat/
             test-results/browser/
+            test-results/browser-prototype-repeat/
           if-no-files-found: warn
           retention-days: 7
           include-hidden-files: false

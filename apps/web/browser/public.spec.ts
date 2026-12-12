@@ -493,9 +493,8 @@ for (const moveFocus of [false, true]) {
       await page.emulateMedia({ reducedMotion: "no-preference" });
       const start = new Date("2026-10-20T12:00:00Z");
       await page.clock.install({ time: start });
-      // Finish the initial 120ms synthetic read before pausing time for the
-      // separate focus-preservation scenario. An h1 alone does not prove that
-      // React's passive read effect has registered its timer.
+      // The static startup fallback already has an h1. Wait for the rendered
+      // initial snapshot before pausing time for the focus-preservation test.
       await ready(page, "/leaderboards/prs_reviewed?ui=prototype");
       await expect(page.locator(".freshness")).toContainText("Snapshot syn-r42");
       const pauseFrom = await page.evaluate(() => Date.now());
@@ -573,9 +572,8 @@ test("automatic prototype follow preserves the focused Apply control when reduce
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const start = new Date("2026-10-20T12:00:00Z");
   await page.clock.install({ time: start });
-  // A heading may appear before the initial 120ms synthetic read schedules
-  // its timer. Establish the initial snapshot before pausing for the separate
-  // reduced-motion and keyboard-focus assertions below.
+  // The static startup fallback already has an h1. Wait for the rendered
+  // initial snapshot before pausing time for the reduced-motion and focus test.
   await ready(page, "/leaderboards/prs_reviewed?ui=prototype");
   await expect(page.locator(".freshness")).toContainText("Snapshot syn-r42");
   const pauseFrom = await page.evaluate(() => Date.now());
