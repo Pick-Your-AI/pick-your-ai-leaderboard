@@ -165,9 +165,19 @@ def collect_inventory(repo, fetch_page):
 
 def publication_bindings(publication, specs, repo):
     """Historical URL receipts constrain identity; they are never proof of existence."""
+    if not isinstance(publication, dict):
+        raise PublicationError("Publication record must be an object")
+    supplied = publication.get("issue_urls", {})
+    if not isinstance(supplied, dict):
+        raise PublicationError("Historical issue bindings must be a mapping of plan IDs to issue URLs")
     known = {s["id"] for s in specs}
     result, numbers = {}, set()
-    for key, url in publication.get("issue_urls", {}).items():
+    for key, url in supplied.items():
+        if isinstance(url, dict):
+            # Legacy receipts store the URL in an object, as render_docs.py accepts.
+            url = url.get("url", url.get("html_url"))
+        if not isinstance(url, str):
+            raise PublicationError("Invalid, duplicate or foreign historical issue binding")
         match = re.fullmatch(re.escape(repository(repo)) + r"/issues/([1-9][0-9]*)", url)
         if key not in known or not match or int(match[1]) in numbers:
             raise PublicationError("Invalid, duplicate or foreign historical issue binding")
