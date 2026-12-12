@@ -115,10 +115,7 @@ async function setup(t) {
     expectedProofs,
   );
   const rows = await sourceRows(h);
-  assert.deepEqual(
-    rows.map((row) => row.subject_id).sort(),
-    payloads.map((payload) => payload.node_id).sort(),
-  );
+  assert.deepEqual(rows.map((row) => row.subject_id).sort(), payloads.map((payload) => payload.node_id).sort());
   const normalizations = await normalizationRows(h);
   assert.equal(normalizations.length, 5);
   const access = (
