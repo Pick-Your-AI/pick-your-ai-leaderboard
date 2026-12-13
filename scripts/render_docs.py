@@ -422,6 +422,8 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 """
     out["docs/OPERATIONS_PLAN.md"] = f"""# Release and operations plan
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/operations/leaderboard-operations-plan)
+
 {release['principle']}
 
 Creating this repository, issue hierarchy and Project establishes the delivery plan. It does not install a GitHub App, select a host, provision credentials, enable a public metric or deploy a website. Staging validation and production verification remain separate work packages.
