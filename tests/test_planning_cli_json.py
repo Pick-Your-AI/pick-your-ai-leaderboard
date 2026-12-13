@@ -39,9 +39,10 @@ class PlanningCliJsonTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_cli(self, script: str, *args: str) -> subprocess.CompletedProcess:
+    def run_cli(self, script: str, *args: str, as_module: bool = False) -> subprocess.CompletedProcess:
+        entry_point = ["-m", f"scripts.{script}"] if as_module else [f"scripts/{script}.py"]
         return subprocess.run(
-            [PYTHON, f"scripts/{script}.py", *args], cwd=self.root, text=True,
+            [PYTHON, *entry_point, *args], cwd=self.root, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         )
 
@@ -102,6 +103,14 @@ class PlanningCliJsonTests(unittest.TestCase):
         self.assertEqual(validate.returncode, 0, validate.stderr)
         self.assertIn("474 tasks", validate.stdout)
         self.assertIn("98 metrics", validate.stdout)
+
+    def test_valid_generation_as_modules_preserves_output_bytes(self):
+        expected = snapshot(self.root)
+        for script in ("sync_baseline", "render_docs"):
+            with self.subTest(script=script):
+                result = self.run_cli(script, as_module=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(snapshot(self.root), expected)
 
     def test_sync_preserves_finite_and_string_json_values(self):
         path = self.root / "planning" / "ui/ui-backlog-coverage.json"

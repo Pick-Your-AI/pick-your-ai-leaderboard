@@ -7,7 +7,10 @@ import hashlib
 import json
 import pathlib
 
-from validate_plan import load_json as strict_load_json
+if __package__:
+    from .validate_plan import load_json as strict_load_json
+else:
+    from validate_plan import load_json as strict_load_json
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "planning"
 
