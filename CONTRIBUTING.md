@@ -54,7 +54,9 @@ python scripts/render_docs.py --check
 
 The synchronizer updates derived counts and the UI mapping's backlog fingerprint after an intentional edit. It does not repair missing references or change delivery scope. Review generated diffs, including changed counts and metric meanings.
 
-CI checks structure, references, dependency cycles, mapping agreement, safe source URL shape, local Markdown links and generated-document drift. It does not fetch or certify source claims, prove API permissions, validate production metric accuracy, certify accessibility or deploy the app. Report these limits and supply the appropriate independent evidence.
+The plan checks cover structure, references, dependency cycles, mapping agreement, safe source URL shape, local Markdown links and generated-document drift. Separate workflows run runtime, browser and recovery checks; ingestion checks are path-filtered. These checks do not certify source claims, API permissions, production metric accuracy or accessibility. Report these limits and supply the appropriate independent evidence.
+
+A successful runtime check on a push to `main` can start the checked site build and automatic static deployment described in [the deployment runbook](docs/DEPLOYMENT.md). Pull request checks alone do not establish that a fork-origin run received no privileged project credentials; retain actual run and permission evidence for that acceptance gate.
 
 ## Evidence, source rights and privacy
 
