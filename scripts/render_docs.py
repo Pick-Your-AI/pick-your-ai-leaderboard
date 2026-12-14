@@ -107,7 +107,7 @@ This repository contains the complete delivery baseline: **{len(epics)} epics, {
 - [Project configuration and dependency readback](docs/project-configuration-readback-20261018.md)
 - [Release and operations plan](docs/OPERATIONS_PLAN.md)
 
-The proposed product name is **PickYour.AI Credits**, with the tagline **Contributions, with evidence.** Recognition covers PRs, code and deletions, review, issues, triage, planning, research, documentation, design, accessibility, testing, maintenance and community work. There is no universal contributor score. Every board exposes its unit, period, source coverage and counting policy; observed activity, accepted outcomes and reviewed recognition remain distinct.
+The proposed product name is **Pick Your AI Credits**, with the tagline **Contributions, with evidence.** Recognition covers PRs, code and deletions, review, issues, triage, planning, research, documentation, design, accessibility, testing, maintenance and community work. There is no universal contributor score. Every board exposes its unit, period, source coverage and counting policy; observed activity, accepted outcomes and reviewed recognition remain distinct.
 
 ## Start contributing
 
@@ -384,6 +384,8 @@ All {ui_map['counts']['ui_children']} UI source items map into the existing LB w
 """
     out["docs/GOVERNANCE.md"] = f"""# Contribution governance and decisions
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/charters-and-governance/leaderboard-governance)
+
 Recognition exists to make work discoverable and attributable. It is not a measure of a person's worth or a performance-management system. Activity volume, accepted outcomes and editorial recognition require different labels and evidence.
 
 The [evidence and contributor-rights policy](evidence-contributor-rights.md) defines source admission, voluntary consent, corrections, opt-out, appeals, retention and attributable decisions. Its adoption is separate from source activation, actual deletion and operating acceptance.
@@ -421,6 +423,8 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 [Contribution workflow](../CONTRIBUTING.md) · [Metric catalog](METRICS.md) · [Release gates](OPERATIONS_PLAN.md) · [Structured decision register](../planning/decision-register.json)
 """
     out["docs/OPERATIONS_PLAN.md"] = f"""# Release and operations plan
+
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/operations/leaderboard-operations-plan)
 
 {release['principle']}
 
