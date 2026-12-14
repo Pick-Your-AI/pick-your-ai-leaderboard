@@ -1,0 +1,71 @@
+{
+  "family": "lines",
+  "synthetic": true,
+  "notice": "Each mapped metric inherits the evidence limits recorded in metric-source-semantics.json.",
+  "metrics": [
+    {
+      "metric_id": "commit_attributed_lines",
+      "source": "nonmerge commit diffs",
+      "unit": "commit-attributed text lines",
+      "evidence": null,
+      "gap": "Needs cases for immutable nonmerge commit parents and diffs, verified first default-branch integration, cohort and import eligibility, and shared attribution for squashes and multiauthor changes."
+    },
+    {
+      "metric_id": "files_changed",
+      "source": "eligible final PR paths",
+      "unit": "distinct paths per PR",
+      "evidence": {
+        "path": "packages/github/test/normalizers.test.mjs",
+        "positive_test": "files_changed emits one canonical count unit per eligible path, never a quantity pretending to be count",
+        "negative_test": "physical line classes exclude vendor/generated/locks/binary/imports and disclose net separately"
+      }
+    },
+    {
+      "metric_id": "net_lines",
+      "source": "verified default-branch integration diff",
+      "unit": "signed net text lines",
+      "evidence": {
+        "path": "packages/github/test/repository-net-lines.test.mjs",
+        "positive_test": "net_lines counts signed verified repository integrations without an actor-row sum",
+        "negative_test": "net_lines reuses physical classification rather than counting excluded file categories"
+      }
+    },
+    {
+      "metric_id": "pr_lines_added",
+      "source": "verified default-branch integration diff and PR lineage",
+      "unit": "eligible text lines added",
+      "evidence": {
+        "path": "packages/github/test/normalizers.test.mjs",
+        "positive_test": "physical line classes exclude vendor/generated/locks/binary/imports and disclose net separately",
+        "negative_test": "pr_lines_added excludes ineligible file classes and unverified integrations, and never credits the merger"
+      }
+    },
+    {
+      "metric_id": "pr_lines_changed",
+      "source": "verified default-branch integration diff and PR lineage",
+      "unit": "eligible text lines changed",
+      "evidence": {
+        "path": "packages/github/test/normalizers.test.mjs",
+        "positive_test": "physical line classes exclude vendor/generated/locks/binary/imports and disclose net separately",
+        "negative_test": "stacked branch merges keep PR participation while delivered LOC appears once at pinned default integration"
+      }
+    },
+    {
+      "metric_id": "pr_lines_removed",
+      "source": "verified default-branch integration diff and PR lineage",
+      "unit": "eligible text lines deleted",
+      "evidence": {
+        "path": "packages/github/test/normalizers.test.mjs",
+        "positive_test": "physical line classes exclude vendor/generated/locks/binary/imports and disclose net separately",
+        "negative_test": "pr_lines_removed excludes ineligible file classes and unverified integrations, and never credits the merger"
+      }
+    },
+    {
+      "metric_id": "retained_lines",
+      "source": "read-only Git snapshot",
+      "unit": "retained text lines at snapshot",
+      "evidence": null,
+      "gap": "Needs retained-line cases with a pinned snapshot, linked blame attribution, and explicit handling of moved, squashed and imported text."
+    }
+  ]
+}
