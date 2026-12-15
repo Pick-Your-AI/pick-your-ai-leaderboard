@@ -26,6 +26,9 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
                                       GoDaddy returns 404 if hit directly)
 ```
 
+> [!IMPORTANT]
+> The edge proxy Worker only adds `X-Edge-Origin-Secret`. Nothing on `main` verifies that header yet, and `/controls/*` is served by `apps/controls`, which no backend proxy routes to yet. The verifier and routing arrive with the backend hosting change ([#578](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/pull/578)). Until that backend is deployed, the Worker is not a security boundary and must not be deployed; see [edge-proxy/README.md](../edge-proxy/README.md#what-the-backend-must-provide).
+
 ### Origin constraints & isolation
 
 - **No Node.js runtime on GoDaddy:** The shared cPanel host (`ofufzq652wn5` @ `107.180.118.46`) runs Apache (`mod_rewrite`, `mod_headers`, `mod_expires`, `mod_deflate`) with PHP/Python and CloudLinux CageFS (no `/dev/fd` process substitution). It serves **only** the built static SPA (`apps/web/dist`).
