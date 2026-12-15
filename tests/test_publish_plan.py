@@ -305,6 +305,32 @@ class PublicationTests(unittest.TestCase):
                 self.assertNotIn("secret-marker", result.stderr)
                 self.assertEqual(payload, publication_file.read_text())
 
+    def test_cli_validates_publication_root_and_bindings_before_loading_inventory(self):
+        missing_inventory = Path(self.temp.name) / "missing-inventory.json"
+        publication_file = Path(self.temp.name) / "publication.json"
+        backlog_file = Path(self.temp.name) / "backlog.json"
+        backlog_file.write_text(json.dumps({"program": self.specs[0],
+            "epics": [{**self.specs[1], "work_packages": [self.specs[2]]}]}))
+        args = [sys.executable, str(ROOT / "scripts/publish_plan.py"),
+                "--inventory", str(missing_inventory),
+                "--publication", str(publication_file), "--backlog", str(backlog_file)]
+        cases = [
+            ([], "Publication record must be an object"),
+            ({"issue_urls": {}}, "Expected a canonical GitHub repository URL"),
+            ({"repository_url": REPO, "issue_urls": ["bad"]},
+             "Historical issue bindings must be a mapping"),
+            ({"repository_url": REPO, "issue_urls": {"LB": ["bad"]}},
+             "Invalid, duplicate or foreign historical issue binding"),
+        ]
+        for payload, expected_error in cases:
+            with self.subTest(payload=payload):
+                publication_file.write_text(json.dumps(payload))
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertEqual("", result.stdout)
+                self.assertIn(expected_error, result.stderr)
+                self.assertNotIn("missing-inventory.json", result.stderr)
+
     def test_wrong_native_parent_or_root_parent_never_reparents(self):
         self.apply()
         for index, parent in [(0, 2), (1, 999), (2, 1)]:

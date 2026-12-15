@@ -434,11 +434,14 @@ def main():
     args = parser.parse_args()
     try:
         backlog = json.loads(args.backlog.read_text())
-        publication = json.loads(args.publication.read_text())
         specs = specs_from_backlog(backlog)
-        repo = repository(publication["repository_url"])
-        report = reconcile(specs, json.loads(args.inventory.read_text()), repo,
-                           publication_bindings(publication, specs, repo))
+        publication = json.loads(args.publication.read_text())
+        if not isinstance(publication, dict):
+            raise PublicationError("Publication record must be an object")
+        repo = repository(publication.get("repository_url"))
+        bindings = publication_bindings(publication, specs, repo)
+        inventory = json.loads(args.inventory.read_text())
+        report = reconcile(specs, inventory, repo, bindings)
         print(json.dumps({"mode": "read-only dry run", **report}, indent=2, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(2, f"Publication stopped: {error}\n")
