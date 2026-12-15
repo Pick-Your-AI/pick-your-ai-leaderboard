@@ -525,34 +525,37 @@ class VerifyProvenanceTests(unittest.TestCase):
                     check=False,
                 )
 
-            def write_release(target: Path, sha: str, marker: str) -> None:
+            def write_release(target: Path, sha: str, marker: str, legacy: bool = False) -> None:
                 (target / "assets").mkdir(parents=True, exist_ok=True)
                 (target / "assets" / f"index-{marker}.js").write_text(f"console.log('{marker}');\n", encoding="utf-8")
                 (target / "index.html").write_text(
                     '<!doctype html><html><head>'
                     f'<meta http-equiv="Content-Security-Policy" content="{FULL_META_CSP}">'
-                    '<meta name="robots" content="noindex" />'
-                    f'<script src="/assets/index-{marker}.js"></script></head>'
+                    + ("" if legacy else '<meta name="robots" content="noindex" />')
+                    + f'<script src="/assets/index-{marker}.js"></script></head>'
                     f'<body><div id="root">{marker}</div></body></html>\n',
                     encoding="utf-8",
                 )
                 (target / ".htaccess").write_bytes(HTACCESS.read_bytes())
                 (target / "program-directory.json").write_bytes(PROGRAM_DIRECTORY.read_bytes())
-                (target / "version.json").write_text(
-                    json.dumps(
-                        {
-                            "app": "pick-your-ai-leaderboard",
-                            "commit": sha,
-                            "builtAt": "2026-12-08T19:00:00.000Z",
-                            "version": "0.1.0",
-                            "apiBase": "/api/v1",
-                            "controlsEnabled": True,
-                            "indexingAllowed": False,
-                        }
-                    )
-                    + "\n",
-                    encoding="utf-8",
-                )
+                version = {
+                    "app": "pick-your-ai-leaderboard",
+                    "commit": sha,
+                    "builtAt": "2026-12-08T19:00:00.000Z",
+                    "version": "0.1.0",
+                }
+                if not legacy:
+                    version.update({"apiBase": "/api/v1", "controlsEnabled": True, "indexingAllowed": False})
+                (target / "version.json").write_text(json.dumps(version) + "\n", encoding="utf-8")
+
+            def deploy(sha: str, marker: str) -> None:
+                prep = run_remote("prepare", sha)
+                self.assertEqual(prep.returncode, 0, prep.stderr)
+                staging = Path(prep.stdout.strip())
+                subprocess.run(["rm", "-rf", str(staging)], check=True)
+                write_release(staging, sha, marker)
+                fin = run_remote("finalize", sha)
+                self.assertEqual(fin.returncode, 0, fin.stderr)
 
             sha1 = "1" * 40
             sha2 = "2" * 40
@@ -591,6 +594,55 @@ class VerifyProvenanceTests(unittest.TestCase):
             self.assertIn(f"current={sha2}", status.stdout)
             self.assertIn(f"previous={sha1}", status.stdout)
             self.assertEqual((docroot / ".well-known" / "token.txt").read_text(encoding="utf-8"), "ok\n")
+
+            def live_marker() -> str:
+                return (docroot / "index.html").read_text(encoding="utf-8")
+
+            # Two more same-SHA rebuilds, each activated and verified: a failed third one must
+            # restore the build that was live just before it (v2d), not an older one (v2c).
+            deploy(sha2, "v2c")
+            self.assertEqual(run_remote("activate", sha2).returncode, 0)
+            deploy(sha2, "v2d")
+            self.assertEqual(run_remote("activate", sha2).returncode, 0)
+            deploy(sha2, "v2e")
+            self.assertEqual(run_remote("activate", sha2).returncode, 0)
+            self.assertIn(">v2e<", live_marker())
+            rest = run_remote("restore", sha2)
+            self.assertEqual(rest.returncode, 0, rest.stderr)
+            self.assertIn(">v2d<", live_marker())
+
+            # Two rebuilds finalized before either is activated: restore still returns the live build.
+            deploy(sha2, "v2f")
+            deploy(sha2, "v2g")
+            self.assertEqual(run_remote("activate", sha2).returncode, 0)
+            self.assertIn(">v2g<", live_marker())
+            rest = run_remote("restore", sha2)
+            self.assertEqual(rest.returncode, 0, rest.stderr)
+            self.assertIn(">v2d<", live_marker())
+
+            # Re-activating the live build keeps it as the restore target.
+            self.assertEqual(run_remote("activate", sha2).returncode, 0)
+            rest = run_remote("restore", sha2)
+            self.assertEqual(rest.returncode, 0, rest.stderr)
+            self.assertIn(">v2d<", live_marker())
+
+            # A release built before version.json gained apiBase/controlsEnabled/indexingAllowed
+            # can still be auto-restored after the first deploy that uses the stricter checks,
+            # but it does not pass the strict validate used for new releases.
+            sha3 = "3" * 40
+            sha4 = "4" * 40
+            releases = home / "leaderboard-releases"
+            write_release(releases / sha3, sha3, "legacy", legacy=True)
+            self.assertNotEqual(run_remote("validate", sha3).returncode, 0)
+            (releases / ".state" / "current").write_text(sha3 + "\n", encoding="utf-8")
+            (releases / ".state" / "live_build").unlink()
+            deploy(sha4, "v4")
+            self.assertEqual(run_remote("activate", sha4).returncode, 0)
+            self.assertIn(">v4<", live_marker())
+            rest = run_remote("restore", sha4)
+            self.assertEqual(rest.returncode, 0, rest.stderr)
+            self.assertIn(">legacy<", live_marker())
+            self.assertIn(f"current={sha3}", run_remote("status").stdout)
 
 
 if __name__ == "__main__":

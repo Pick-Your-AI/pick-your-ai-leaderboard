@@ -7,6 +7,8 @@ import {
   EDGE_ORIGIN_AUTH_HEADER,
   WEBHOOK_MAX_BODY_BYTES,
   createEdgeProxy,
+  sanitizeLocationHeader,
+  stripCookieDomain,
   type EdgeProxyEnv,
   type LogRecord,
 } from "../src/index.ts";
@@ -622,4 +624,64 @@ test("forwards the visitor address only from CF-Connecting-IP and never a client
       assert.equal(calls.at(-1)!.headers.get("cf-connecting-ip"), null);
     }
   }
+});
+
+test("Location rewrite hides the backend host in every spelling a browser resolves to it", () => {
+  const backend = new URL(VALID_ENV.BACKEND_ORIGIN!);
+  const host = VALID_ENV.ALLOWED_PUBLIC_HOST!;
+  const rewritten: Array<[string, string]> = [
+    ["https://origin-backend.internal.example", "https://leaderboard.pickyour.ai/"],
+    ["https://origin-backend.internal.example/account?x=1#top", "https://leaderboard.pickyour.ai/account?x=1#top"],
+    ["https://ORIGIN-BACKEND.internal.example/account", "https://leaderboard.pickyour.ai/account"],
+    ["https://origin-backend.internal.example:8443/account", "https://leaderboard.pickyour.ai/account"],
+    ["http://origin-backend.internal.example/account", "https://leaderboard.pickyour.ai/account"],
+    ["//origin-backend.internal.example/account", "https://leaderboard.pickyour.ai/account"],
+    ["/\\origin-backend.internal.example/account", "https://leaderboard.pickyour.ai/account"],
+  ];
+  for (const [input, expected] of rewritten) {
+    assert.equal(sanitizeLocationHeader(input, backend, host), expected, input);
+  }
+  const unchanged = [
+    "/account",
+    "account?next=1",
+    "https://github.com/login/oauth/authorize?client_id=abc",
+    "https://leaderboard.pickyour.ai/account",
+  ];
+  for (const input of unchanged) {
+    assert.equal(sanitizeLocationHeader(input, backend, host), input, input);
+  }
+  assert.equal(sanitizeLocationHeader("https://origin-backend.internal.example:99999/x", backend, host), null);
+});
+
+test("forwarded controls cookies lose any Domain attribute and backend identity headers are dropped", async () => {
+  const proxy = createEdgeProxy({
+    fetchImpl: async () => {
+      const headers = new Headers({
+        server: "nginx/1.27.0 (backend-host-7)",
+        via: "1.1 origin-backend.internal.example",
+        "x-powered-by": "Node.js",
+        "content-location": "https://Origin-Backend.internal.example/controls/session",
+        "content-type": "application/json",
+      });
+      headers.append("set-cookie", "__Host-controls_session=abc; Path=/; HttpOnly; Secure; SameSite=Lax");
+      headers.append("set-cookie", "legacy=1; Domain=origin-backend.internal.example; Path=/; Secure");
+      headers.append("set-cookie", "other=2; path=/;  DOMAIN = .internal.example ;Secure");
+      return new Response("{}", { status: 200, headers });
+    },
+    log: () => {},
+  });
+  const res = await proxy.fetch(new Request("https://leaderboard.pickyour.ai/controls/session"), VALID_ENV);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("server"), null);
+  assert.equal(res.headers.get("via"), null);
+  assert.equal(res.headers.get("x-powered-by"), null);
+  assert.equal(res.headers.get("content-location"), "https://leaderboard.pickyour.ai/controls/session");
+  const cookies = res.headers.getSetCookie();
+  assert.deepEqual(cookies, [
+    "__Host-controls_session=abc; Path=/; HttpOnly; Secure; SameSite=Lax",
+    "legacy=1; Path=/; Secure",
+    "other=2; path=/;Secure",
+  ]);
+  for (const cookie of cookies) assert.doesNotMatch(cookie, /domain/i);
+  assert.equal(stripCookieDomain("a=b"), "a=b");
 });

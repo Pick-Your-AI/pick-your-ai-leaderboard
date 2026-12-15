@@ -285,14 +285,40 @@ function getSetCookieHeaders(headers: Headers): string[] {
   return single ? [single] : [];
 }
 
-function sanitizeLocationHeader(location: string, backendOrigin: URL, allowedHost: string): string {
-  if (location === backendOrigin.origin) {
-    return `https://${allowedHost}/`;
+// Upstream headers that only describe the backend server; the public response never repeats them.
+const BACKEND_IDENTITY_HEADERS = new Set(["server", "via", "x-powered-by"]);
+
+/**
+ * Rewrite a Location/Content-Location that points at the backend host so it never reveals that
+ * host. Any spelling that a browser resolves to the backend counts: another letter case, a port,
+ * plain http, or a protocol-relative "//host" or "/\\host" form. Returns null when the value
+ * cannot be parsed but still names the backend host, so the caller drops the header.
+ */
+export function sanitizeLocationHeader(location: string, backendOrigin: URL, allowedHost: string): string | null {
+  const backendHost = backendOrigin.hostname.toLowerCase();
+  let resolved: URL;
+  try {
+    resolved = new URL(location, backendOrigin);
+  } catch {
+    return location.toLowerCase().includes(backendHost) ? null : location;
   }
-  if (location.startsWith(`${backendOrigin.origin}/`)) {
-    return `https://${allowedHost}${location.slice(backendOrigin.origin.length)}`;
+  if (resolved.hostname.toLowerCase() !== backendHost) {
+    return location;
   }
-  return location;
+  // A relative reference ("/account", "next?x=1") already stays on whatever host the visitor used.
+  const trimmed = location.replace(/^[\u0000-\u0020]+/, "");
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[/\\]{2}/.test(trimmed)) {
+    return location;
+  }
+  return `https://${allowedHost}${resolved.pathname}${resolved.search}${resolved.hash}`;
+}
+
+/** Drop any Domain attribute so a forwarded cookie is scoped to the public host only. */
+export function stripCookieDomain(cookieHeader: string): string {
+  return cookieHeader
+    .split(";")
+    .filter((part, index) => index === 0 || !/^\s*domain\s*=/i.test(part))
+    .join(";");
 }
 
 function buildResponseHeaders(
@@ -316,8 +342,10 @@ function buildResponseHeaders(
     if (lower === EDGE_ORIGIN_AUTH_HEADER) continue;
     if (lower === "content-length" && method !== "HEAD") continue;
     if (HOP_BY_HOP_HEADERS.has(lower) || connectionTokens.has(lower)) continue;
-    if (lower === "location") {
-      out.set("location", sanitizeLocationHeader(value, backendOrigin, allowedHost));
+    if (BACKEND_IDENTITY_HEADERS.has(lower)) continue;
+    if (lower === "location" || lower === "content-location") {
+      const sanitized = sanitizeLocationHeader(value, backendOrigin, allowedHost);
+      if (sanitized !== null) out.set(lower, sanitized);
       continue;
     }
     out.append(key, value);
@@ -325,7 +353,7 @@ function buildResponseHeaders(
 
   if (route === "controls") {
     for (const cookieHeader of getSetCookieHeaders(upstreamHeaders)) {
-      out.append("set-cookie", cookieHeader);
+      out.append("set-cookie", stripCookieDomain(cookieHeader));
     }
     out.set("cache-control", "no-store");
   } else if (route === "webhook") {

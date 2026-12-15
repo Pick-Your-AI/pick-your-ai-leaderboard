@@ -9,6 +9,7 @@
 #   ~/leaderboard-releases/.state/current      sha of the active release
 #   ~/leaderboard-releases/.state/previous     sha that was active before it (rollback target)
 #   ~/leaderboard-releases/.state/restore      sha live when the last activation began
+#   ~/leaderboard-releases/.state/live_build   inode of the release dir now serving the docroot
 #   ~/leaderboard-releases/.state/activating   sha currently being synced into docroot (transient)
 #   ~/leaderboard-releases/.state/log          append-only activation log (UTC)
 #   ~/leaderboard-releases/backups/            tarball of docroot taken before each activation
@@ -63,11 +64,25 @@ backup_docroot() {
   ls -1t "$BACKUPS"/docroot-*.tgz 2>/dev/null | tail -n +6 | xargs -d '\n' -r rm -f --
 }
 
+# Identify one physical release directory. mv within $RELEASES keeps the inode, so this follows a
+# build when finalize moves it to .replaced-<sha> and when restore moves it back.
+release_id() { stat -c %i "$1" 2>/dev/null || true; }
+mark_live() {
+  if [ -n "${1:-}" ] && [ ! -L "$RELEASES/$1" ] && [ -d "$RELEASES/$1" ]; then
+    release_id "$RELEASES/$1" >"$STATE/live_build"
+  else
+    rm -f "$STATE/live_build"
+  fi
+}
+
+# validate_dir <dir> <sha> [restore]
+# "restore" also accepts a release built before version.json gained apiBase/controlsEnabled/
+# indexingAllowed, so auto-restore can still put back a build that was live before this script.
 validate_dir() {
-  local dir="$1" sha="$2"
+  local dir="$1" sha="$2" mode="${3:-strict}"
   [ ! -L "$dir" ] && [ -d "$dir" ] || die "release $sha not found on host"
 
-  python3 -I - "$dir" "$sha" <<'PY' || die "release $sha validation failed"
+  python3 -I - "$dir" "$sha" "$mode" <<'PY' || die "release $sha validation failed"
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -78,6 +93,7 @@ from urllib.parse import urlparse
 
 root = Path(sys.argv[1])
 sha = sys.argv[2]
+validation_mode = sys.argv[3] if len(sys.argv) > 3 else "strict"
 asset_ref_re = re.compile(r"""/assets/[^"' >)]+""")
 required_csp = {
     "default-src": "'none'",
@@ -121,6 +137,11 @@ if not js_assets:
 
 index_html = files["index.html"].read_text(encoding="utf-8")
 
+v = json.loads(files["version.json"].read_text(encoding="utf-8"))
+if not isinstance(v, dict):
+    raise SystemExit("version.json must be a JSON object")
+legacy = validation_mode == "restore" and not any(k in v for k in ("apiBase", "controlsEnabled", "indexingAllowed"))
+
 
 class DocumentMetaParser(HTMLParser):
     def __init__(self):
@@ -156,7 +177,10 @@ class DocumentMetaParser(HTMLParser):
 
 parser = DocumentMetaParser()
 parser.feed(index_html)
-if len(parser.csp_values) != 1:
+if legacy:
+    if not any("default-src 'none'" in val for val in parser.csp_values):
+        raise SystemExit("index.html missing valid embedded Content-Security-Policy meta tag")
+elif len(parser.csp_values) != 1:
     raise SystemExit(f"index.html must contain exactly one <head> Content-Security-Policy meta tag, found {len(parser.csp_values)}")
 
 raw_refs = sorted(set(asset_ref_re.findall(index_html)))
@@ -184,22 +208,19 @@ if csp_headers != ['Header always set Content-Security-Policy "frame-ancestors \
 if "RewriteRule ^(api|controls|webhooks)(/|$) - [NC,R=404,L]" not in htaccess_lines:
     raise SystemExit(".htaccess missing active case-insensitive backend 404 isolation rule")
 
-v = json.loads(files["version.json"].read_text(encoding="utf-8"))
-if not isinstance(v, dict):
-    raise SystemExit("version.json must be a JSON object")
 if v.get("app") != "pick-your-ai-leaderboard":
     raise SystemExit(f"unexpected app {v.get('app')}")
 if v.get("commit") != sha:
     raise SystemExit(f"commit {v.get('commit')} != {sha}")
-for k in ("builtAt", "version", "apiBase"):
+for k in ("builtAt", "version") if legacy else ("builtAt", "version", "apiBase"):
     if not isinstance(v.get(k), str) or not v[k].strip():
         raise SystemExit(f"missing {k}")
-for k in ("controlsEnabled", "indexingAllowed"):
+for k in () if legacy else ("controlsEnabled", "indexingAllowed"):
     if type(v.get(k)) is not bool:
         raise SystemExit(f"{k} must be boolean")
 
 directives = {}
-for raw_part in parser.csp_values[0].split(";"):
+for raw_part in ("" if legacy else parser.csp_values[0]).split(";"):
     part = raw_part.strip()
     if not part:
         continue
@@ -208,7 +229,7 @@ for raw_part in parser.csp_values[0].split(";"):
     if name in directives:
         raise SystemExit(f"duplicate CSP directive {name}")
     directives[name] = " ".join(tokens[1:])
-api_base = v["apiBase"]
+api_base = "" if legacy else v["apiBase"]
 if api_base.startswith("https://"):
     parsed = urlparse(api_base)
     if not parsed.hostname:
@@ -216,16 +237,16 @@ if api_base.startswith("https://"):
     connect_src = f"'self' https://{parsed.netloc}"
 else:
     connect_src = "'self'"
-if directives != {**required_csp, "connect-src": connect_src}:
+if not legacy and directives != {**required_csp, "connect-src": connect_src}:
     raise SystemExit("index.html embedded Content-Security-Policy meta directives do not match expected production policy")
 
 has_noindex = any(
     "noindex" in [token.strip().lower() for token in val.split(",")]
     for val in parser.robots_values
 )
-if v["indexingAllowed"] and has_noindex:
+if not legacy and v["indexingAllowed"] and has_noindex:
     raise SystemExit("index.html has robots noindex while indexingAllowed=true")
-if not v["indexingAllowed"] and not has_noindex:
+if not legacy and not v["indexingAllowed"] and not has_noindex:
     raise SystemExit("index.html missing robots noindex while indexingAllowed=false")
 
 pd = json.loads(files["program-directory.json"].read_text(encoding="utf-8"))
@@ -265,16 +286,30 @@ case "$cmd" in
     # Validate staging before replacing any retained release on disk.
     validate_dir "$staging" "$sha"
     cur="$(cat "$STATE/current" 2>/dev/null || true)"
+    live_id="$(cat "$STATE/live_build" 2>/dev/null || true)"
     old_backup="$RELEASES/.replacing-$sha-$$"
+    old_id=""
     rm -rf "$old_backup"
     if [ -e "$RELEASES/$sha" ]; then
+      old_id="$(release_id "$RELEASES/$sha")"
       mv "$RELEASES/$sha" "$old_backup"
     fi
     mv "$staging" "$RELEASES/$sha"
     if [ -e "$old_backup" ]; then
-      if [ "$cur" = "$sha" ] && [ ! -L "$old_backup" ] && [ -d "$old_backup" ] && [ ! -e "$RELEASES/.replaced-$sha" ]; then
+      keep_old=0
+      if [ "$cur" = "$sha" ] && [ ! -L "$old_backup" ] && [ -d "$old_backup" ]; then
+        if [ -n "$live_id" ]; then
+          # Keep the build being replaced only if it is the one serving the site. A rebuild that was
+          # finalized but never activated is dropped, and the live build already in .replaced-$sha stays.
+          [ "$old_id" = "$live_id" ] && keep_old=1
+        elif [ ! -e "$RELEASES/.replaced-$sha" ]; then
+          # No live_build record yet (state written by an older version of this script).
+          keep_old=1
+        fi
+      fi
+      if [ "$keep_old" = 1 ]; then
         # Preserve the currently live build so auto-restore can revert a broken rebuild of the same SHA.
-        # Keep any pre-existing .replaced-$sha if finalize is run multiple times before activation.
+        rm -rf "${RELEASES:?}/.replaced-$sha"
         mv "$old_backup" "$RELEASES/.replaced-$sha"
       else
         rm -rf "$old_backup"
@@ -299,7 +334,11 @@ case "$cmd" in
     done
     backup_docroot
     restore_target="$cur"
-    if [ "$cur" = "$sha" ] && [ ! -L "$RELEASES/.replaced-$sha" ] && [ -d "$RELEASES/.replaced-$sha" ]; then
+    live_id="$(cat "$STATE/live_build" 2>/dev/null || true)"
+    if [ "$cur" = "$sha" ] && [ -n "$live_id" ] && [ "$(release_id "$RELEASES/$sha")" = "$live_id" ]; then
+      # Re-activating the build that is already live: restoring means keeping it.
+      restore_target="$sha"
+    elif [ "$cur" = "$sha" ] && [ ! -L "$RELEASES/.replaced-$sha" ] && [ -d "$RELEASES/.replaced-$sha" ]; then
       restore_target=".replaced-$sha"
     fi
     echo "$restore_target" >"$STATE/restore"
@@ -308,6 +347,7 @@ case "$cmd" in
     sync_into_docroot "$RELEASES/$sha"
     if [ "$cur" != "$sha" ]; then echo "$cur" >"$STATE/previous"; fi
     echo "$sha" >"$STATE/current"
+    mark_live "$sha"
     rm -f "$STATE/activating"
     for p in "${existed[@]}"; do [ -e "$DOCROOT/$p" ] || die "preserved path $p missing after activation"; done
     log "activated $sha (was: ${cur:-none})"
@@ -347,6 +387,7 @@ case "$cmd" in
       sync_into_docroot "$empty"
       rmdir "$empty"
       : >"$STATE/current"
+      mark_live ""
       if [ -f "$STATE/restore_previous" ]; then
         cp "$STATE/restore_previous" "$STATE/previous"
       fi
@@ -361,7 +402,7 @@ case "$cmd" in
       if [ -L "$RELEASES/$target" ] || [ ! -d "$RELEASES/$target" ]; then
         die "restore target $target missing from $RELEASES; refusing to wipe docroot"
       fi
-      validate_dir "$RELEASES/$target" "$target_sha"
+      validate_dir "$RELEASES/$target" "$target_sha" restore
       sync_into_docroot "$RELEASES/$target"
       if [[ "$target" == .replaced-* ]]; then
         rm -rf "${RELEASES:?}/$target_sha"
@@ -369,6 +410,7 @@ case "$cmd" in
         echo "$target_sha" >"$STATE/restore"
       fi
       echo "$target_sha" >"$STATE/current"
+      mark_live "$target_sha"
       if [ -f "$STATE/restore_previous" ]; then
         cp "$STATE/restore_previous" "$STATE/previous"
       fi

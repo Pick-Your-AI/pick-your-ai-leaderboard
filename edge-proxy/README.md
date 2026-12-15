@@ -6,6 +6,7 @@ Same-origin Cloudflare Worker (`pickyour-leaderboard-edge`) mounted on `pickyour
 
 - `leaderboard.pickyour.ai/api/v1*` — public read API and `/api/v1/updates` SSE stream (edge cache bypassed via `cache: "no-store"`; `Cache-Control`, `ETag`, `If-None-Match`, and status codes preserved verbatim; `Accept-Encoding: identity` requested from private backend so edge compression never double-encodes or weakens ETags)
 - `leaderboard.pickyour.ai/controls/*` — authenticated contributor/operator controls (`GET`/`POST`, `Cookie`, multiple `Set-Cookie` headers, `Origin`, `X-CSRF-Token`, manual `302` OAuth redirects, forced `Cache-Control: no-store`)
+- On every route, a `Location` or `Content-Location` that points at the backend host (in any letter case, with a port, over `http`, or protocol-relative) is rewritten to `https://leaderboard.pickyour.ai`, a forwarded `Set-Cookie` loses any `Domain` attribute, and the backend's `Server`, `Via` and `X-Powered-By` headers are dropped.
 - `leaderboard.pickyour.ai/webhooks/github` — signed GitHub webhook intake (`POST`-only, exact path with no query string, `application/json`, no `Content-Encoding`, <= 1 MiB, exact unmodified raw bytes, signature and delivery headers preserved)
 
 ## Configuration and secrets
