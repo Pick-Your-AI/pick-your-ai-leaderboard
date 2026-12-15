@@ -589,3 +589,37 @@ test("cloudflare.config.ts enforces cf-only routing, workersDev=false, previewUr
     assert.ok(configText.includes(expected), `cloudflare.config.ts missing expected setting: ${expected}`);
   }
 });
+
+test("forwards the visitor address only from CF-Connecting-IP and never a client-supplied X-Forwarded-For", async () => {
+  const { proxy, calls } = makeRecorder(() => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
+  const routes: Array<{ path: string; init: RequestInit }> = [
+    { path: "/api/v1/health", init: { method: "GET" } },
+    { path: "/api/v1/updates", init: { method: "GET" } },
+    { path: "/controls/session", init: { method: "GET" } },
+    {
+      path: "/webhooks/github",
+      init: { method: "POST", body: "{}", headers: { "content-type": "application/json" } },
+    },
+  ];
+  const cases: Array<{ cf: string | null; expected: string | null }> = [
+    { cf: "203.0.113.7", expected: "203.0.113.7" },
+    { cf: "2001:db8::42", expected: "2001:db8::42" },
+    { cf: null, expected: null },
+    { cf: "999.1.1.1", expected: null },
+    { cf: "203.0.113.7, 198.51.100.9", expected: null },
+    { cf: "evil.example", expected: null },
+  ];
+
+  for (const { path, init } of routes) {
+    for (const { cf, expected } of cases) {
+      const headers = new Headers(init.headers);
+      headers.set("x-forwarded-for", "198.51.100.66");
+      if (cf !== null) headers.set("cf-connecting-ip", cf);
+      const res = await proxy.fetch(new Request(`https://leaderboard.pickyour.ai${path}`, { ...init, headers }), VALID_ENV);
+      assert.equal(res.status, 200, `${path} with ${cf}`);
+      const forwarded = calls.at(-1)!.headers.get("x-forwarded-for");
+      assert.equal(forwarded, expected, `${path} with CF-Connecting-IP ${cf}`);
+      assert.equal(calls.at(-1)!.headers.get("cf-connecting-ip"), null);
+    }
+  }
+});
