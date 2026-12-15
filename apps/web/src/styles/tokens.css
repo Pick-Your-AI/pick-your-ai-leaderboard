@@ -1,137 +1,52 @@
 /*
- * Leaderboard design tokens, version 1 (LB-13.03).
+ * Leaderboard design tokens, version 2: built on the Pick Your AI brand kit.
  *
- * Source: Pick-Your-AI/pickyour.ai docs/DESIGN_SYSTEM.md and src/styles/index.css
- * at c731bc451d227eac843750418b6de3c3377ea90b (teal brand-700 #0f766e, slate
- * neutrals, one amber accent). Values are copied here on purpose: a change to
- * the website stylesheet cannot silently restyle the leaderboard. To adopt a
- * newer website revision, update these values and the source SHA together and
- * rerun apps/web/test/tokens.test.ts, which checks every text pair for WCAG AA.
+ * Colours, type, spacing and focus come from the brand kit, pinned by release:
+ * ./brand/tokens.css and ./brand/fonts.css are unmodified copies of a
+ * pick-your-ai-brand-kit release (version in their header lines). They keep the
+ * no-silent-restyle guarantee of version 1: a change to the website or to the
+ * kit's main branch cannot restyle the leaderboard; only a reviewed pin bump
+ * (the kit's release pull request) can. apps/web/test/tokens.test.ts checks
+ * every text pair below for WCAG AA in both themes.
  *
- * No web font is loaded. The serif page-title proposal stays deferred until a
- * licence check, a self-hosted subset and a layout-shift check exist.
+ * This file only adds the leaderboard's own names, mapped onto kit tokens so
+ * they follow the theme. Themes: the system setting by default, or
+ * data-theme="light|dark" on <html> (src/lib/theme.ts); the kit honours both.
+ * https://github.com/Pick-Your-AI/pick-your-ai-brand-kit
  */
 :root {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: var(--font-body);
 
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 24px;
-  --space-6: 32px;
-  --space-7: 48px;
-  --space-8: 64px;
   --content-max: 1280px;
   --drawer-width: 480px;
   --row-comfortable: 44px;
   --row-compact: 32px;
-  --radius: 6px;
-  --focus-width: 3px;
+  --radius: var(--radius-sm);
 
-  color-scheme: light;
-  --color-bg: #f8fafc;
-  --color-surface: #ffffff;
-  --color-surface-sunken: #f1f5f9;
-  --color-text: #0f172a;
-  --color-text-muted: #475569;
-  --color-border: #cbd5e1;
-  --color-border-strong: #64748b;
-  --color-link: #0f766e;
-  --color-brand: #0f766e;
-  --color-on-brand: #ffffff;
-  --color-accent: #fbbf24;
-  --color-on-accent: #0f172a;
-  --color-focus: #0f766e;
+  --color-surface-sunken: var(--color-surface-2);
 
-  --state-observed: #334155;
-  --state-provisional: #92400e;
-  --state-qualified: #115e59;
-  --state-reviewed: #5b21b6;
-  --state-excluded: #9f1239;
-  --state-not-measured: #475569;
-  --health-ok: #166534;
-  --health-warn: #92400e;
-  --health-error: #9f1239;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --color-bg: #020617;
-    --color-surface: #0f172a;
-    --color-surface-sunken: #1e293b;
-    --color-text: #e2e8f0;
-    --color-text-muted: #94a3b8;
-    --color-border: #334155;
-    --color-border-strong: #94a3b8;
-    --color-link: #2dd4bf;
-    --color-brand: #2dd4bf;
-    --color-on-brand: #020617;
-    --color-accent: #fbbf24;
-    --color-on-accent: #0f172a;
-    --color-focus: #fbbf24;
-
-    --state-observed: #cbd5e1;
-    --state-provisional: #fcd34d;
-    --state-qualified: #5eead4;
-    --state-reviewed: #c4b5fd;
-    --state-excluded: #fda4af;
-    --state-not-measured: #94a3b8;
-    --health-ok: #86efac;
-    --health-warn: #fcd34d;
-    --health-error: #fda4af;
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --color-bg: #020617;
-  --color-surface: #0f172a;
-  --color-surface-sunken: #1e293b;
-  --color-text: #e2e8f0;
-  --color-text-muted: #94a3b8;
-  --color-border: #334155;
-  --color-border-strong: #94a3b8;
-  --color-link: #2dd4bf;
-  --color-brand: #2dd4bf;
-  --color-on-brand: #020617;
-  --color-accent: #fbbf24;
-  --color-on-accent: #0f172a;
-  --color-focus: #fbbf24;
-
-  --state-observed: #cbd5e1;
-  --state-provisional: #fcd34d;
-  --state-qualified: #5eead4;
-  --state-reviewed: #c4b5fd;
-  --state-excluded: #fda4af;
-  --state-not-measured: #94a3b8;
-  --health-ok: #86efac;
-  --health-warn: #fcd34d;
-  --health-error: #fda4af;
+  /* Evidence states and pipeline health. Amber/orange means unknown or warning
+     and violet is reserved for synthetic data (kit decision 0001). */
+  --state-observed: var(--color-text-muted);
+  --state-provisional: var(--color-status-unknown-text);
+  --state-qualified: var(--color-status-pass-text);
+  --state-reviewed: var(--color-severity-info);
+  --state-excluded: var(--color-status-fail-text);
+  --state-not-measured: var(--color-status-skipped-text);
+  --health-ok: var(--color-status-pass-text);
+  --health-warn: var(--color-severity-warning);
+  --health-error: var(--color-severity-error);
 }
 
 @media (prefers-contrast: more) {
-  :root[data-theme="light"] {
-    --color-text-muted: #1e293b;
-    --color-border: #475569;
-    --color-link: #134e4a;
-  }
-}
-
-@media (prefers-contrast: more) and (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    --color-text-muted: #1e293b;
-    --color-border: #475569;
-    --color-link: #134e4a;
+  :root {
+    --color-text-muted: var(--color-text);
+    --color-border: var(--color-border-strong);
   }
 }
 
 @media (forced-colors: active) {
   :root {
-    --color-focus: Highlight;
     --color-border: CanvasText;
-    --color-border-strong: CanvasText;
   }
 }

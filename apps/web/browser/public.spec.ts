@@ -447,7 +447,9 @@ test("cold production read records resource, timing, memory and DOM observations
     contentType: "application/json",
   });
   // Candidate regression ceilings for this fixture, not accepted production SLOs.
-  expect(observations.totalDecodedBytes).toBeLessThan(800_000);
+  // The byte ceiling was 800,000. The brand kit's self-hosted fonts (four WOFF2 files, about 90 KB, kit
+  // decision 0003) moved this read from 722,844 to 820,118 bytes, so the ceiling keeps the same headroom.
+  expect(observations.totalDecodedBytes).toBeLessThan(900_000);
   expect(observations.domNodes).toBeLessThan(5000);
   expect(observations.domContentLoadedMs).toBeLessThan(15_000);
 });

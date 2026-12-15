@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { publicWindowPeriods, type PublicWindowPeriod, type PublicWindows } from "@pick-your-ai/contracts";
+import { BrandMark } from "../components/BrandMark.tsx";
 import { apiBase, ReadFailure, uiHref, type Selection } from "./client.ts";
+import { failureExplanation, liveDataMissing } from "./failure.ts";
 import { PublicScopeProvenance } from "./PublicScope.tsx";
 import {
   choosePublishedWindow,
@@ -29,8 +31,9 @@ function failure(error: unknown): ReadFailure {
 }
 
 function WindowFailure({ error, period }: { error: ReadFailure; period?: PublicWindowPeriod }) {
-  const message =
-    error.code === "public_window_unavailable" && period
+  const message = liveDataMissing(error)
+    ? failureExplanation(error)
+    : error.code === "public_window_unavailable" && period
       ? `${labels[period]} is unavailable for this selection. Choose an available window.`
       : error.status === 414
         ? "This selection is too large for a link. Reduce the selected filters before choosing a window."
@@ -164,7 +167,7 @@ export function PublishedWindowPicker({
           {chosen.revision}.
         </p>
       )}
-      <button className="button" type="button" disabled={loading} onClick={() => setAttempt((value) => value + 1)}>
+      <button className="button" type="button" onClick={() => setAttempt((value) => value + 1)}>
         Check published windows again
       </button>
     </section>
@@ -193,7 +196,10 @@ export function PublishedWindowStart({
       return { intent: null, base: "", customHref: "", error: failure(error) };
     }
   }, [base, search]);
-  return (
+  useEffect(() => {
+    document.title = "Browse public contribution evidence · Pick Your AI Credits";
+  }, []);
+  const page = (
     <main id="main" className="page">
       <h1>Browse public contribution evidence</h1>
       {parsed.error ? (
@@ -220,5 +226,21 @@ export function PublishedWindowStart({
         </>
       )}
     </main>
+  );
+  return (
+    <div className="remote-app">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <header className="app-header">
+        <div className="header-inner">
+          <a className="wordmark" href={parsed.intent ? uiHref("/", parsed.intent.selected) : "/?ui=api"}>
+            <BrandMark />
+            Pick Your <span className="wordmark-accent">AI</span> Credits
+          </a>
+        </div>
+      </header>
+      {page}
+    </div>
   );
 }
