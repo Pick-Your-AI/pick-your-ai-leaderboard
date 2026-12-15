@@ -11,7 +11,7 @@
  *   - Fails closed unless explicitly authorized (`--authorize` flag).
  *   - Never prints session tokens, CSRF tokens, or OAuth PKCE verifiers.
  */
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ControlStore } from "../../apps/controls/src/store.mjs";
@@ -109,6 +109,7 @@ export async function runControlsExpiryJob({
   skipIfEmpty = false,
   authorize = null,
   now = Date.now,
+  getuid = typeof process.getuid === "function" ? () => process.getuid() : null,
 }) {
   if (typeof controlsDbPath !== "string" || !isAbsolute(controlsDbPath)) {
     fail("invalid_controls_db_path", "controlsDbPath must be an absolute path");
@@ -125,6 +126,26 @@ export async function runControlsExpiryJob({
     assertPrivateFileMode(`${controlsDbPath}${suffix}`, 0o600, `LEADERBOARD_CONTROLS_DB_PATH${suffix}`, {
       allowMissing: true,
     });
+  }
+  // A 0600 file owned by another uid passes the mode check but cannot be written, and the
+  // expiry would then report success. Require that this process owns the database files.
+  if (process.platform !== "win32" && typeof getuid === "function") {
+    const uid = getuid();
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+      let owner;
+      try {
+        owner = statSync(`${controlsDbPath}${suffix}`).uid;
+      } catch (error) {
+        if (suffix && error?.code === "ENOENT") continue;
+        throw error;
+      }
+      if (owner !== uid) {
+        fail(
+          "controls_db_not_owned",
+          `LEADERBOARD_CONTROLS_DB_PATH${suffix} is owned by uid ${owner}, not by this process (uid ${uid})`,
+        );
+      }
+    }
   }
 
   const store = new ControlStore(controlsDbPath);

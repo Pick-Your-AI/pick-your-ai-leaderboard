@@ -208,3 +208,36 @@ test("auth-expiry systemd service and timer enforce least privilege and network 
   assert.ok(timer.includes("OnCalendar=*-*-* 04:00:00 UTC"));
   assert.ok(timer.includes("Unit=leaderboard-auth-expiry.service"));
 });
+
+test(
+  "runControlsExpiryJob fails before expiring anything when another uid owns the controls database",
+  {
+    skip: process.platform === "win32" || typeof process.getuid !== "function",
+  },
+  async (t) => {
+    const { dbPath } = await createControlsFixture(t);
+    const before = await readFile(dbPath);
+    await assert.rejects(
+      () =>
+        runControlsExpiryJob({
+          controlsDbPath: dbPath,
+          receiptId: "foreign-owner-run",
+          cutoff: 2_000,
+          authorized: true,
+          now: () => 2_500,
+          getuid: () => process.getuid() + 1,
+        }),
+      (error) => error instanceof ControlsExpiryCliError && error.code === "controls_db_not_owned",
+    );
+    assert.deepEqual(await readFile(dbPath), before, "nothing is written when ownership does not match");
+
+    const receipt = await runControlsExpiryJob({
+      controlsDbPath: dbPath,
+      receiptId: "own-owner-run",
+      cutoff: 2_000,
+      authorized: true,
+      now: () => 2_500,
+    });
+    assert.equal(receipt.receiptId, "own-owner-run");
+  },
+);
