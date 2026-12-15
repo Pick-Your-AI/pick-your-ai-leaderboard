@@ -635,6 +635,8 @@ test("Location rewrite hides the backend host in every spelling a browser resolv
     ["https://ORIGIN-BACKEND.internal.example/account", "https://leaderboard.pickyour.ai/account"],
     ["https://origin-backend.internal.example:8443/account", "https://leaderboard.pickyour.ai/account"],
     ["http://origin-backend.internal.example/account", "https://leaderboard.pickyour.ai/account"],
+    ["https://origin-backend.internal.example./account", "https://leaderboard.pickyour.ai/account"],
+    ["https://Origin-Backend.Internal.Example../x", "https://leaderboard.pickyour.ai/x"],
     ["//origin-backend.internal.example/account", "https://leaderboard.pickyour.ai/account"],
     ["/\\origin-backend.internal.example/account", "https://leaderboard.pickyour.ai/account"],
   ];

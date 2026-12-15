@@ -295,14 +295,16 @@ const BACKEND_IDENTITY_HEADERS = new Set(["server", "via", "x-powered-by"]);
  * cannot be parsed but still names the backend host, so the caller drops the header.
  */
 export function sanitizeLocationHeader(location: string, backendOrigin: URL, allowedHost: string): string | null {
-  const backendHost = backendOrigin.hostname.toLowerCase();
+  const normalizeHost = (hostname: string) => hostname.toLowerCase().replace(/\.+$/, "");
+  const backendHost = normalizeHost(backendOrigin.hostname);
   let resolved: URL;
   try {
     resolved = new URL(location, backendOrigin);
   } catch {
     return location.toLowerCase().includes(backendHost) ? null : location;
   }
-  if (resolved.hostname.toLowerCase() !== backendHost) {
+  // "host." resolves to the same server as "host", so trailing dots do not hide it.
+  if (normalizeHost(resolved.hostname) !== backendHost) {
     return location;
   }
   // A relative reference ("/account", "next?x=1") already stays on whatever host the visitor used.
