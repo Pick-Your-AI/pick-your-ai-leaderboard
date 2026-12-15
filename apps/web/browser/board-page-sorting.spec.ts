@@ -53,8 +53,13 @@ test("keyboard sorting conserves API ranks, pinned proof, exact export order and
     const nextHref = await page.getByRole("link", { name: "Next cursor page", exact: true }).getAttribute("href");
     const boardReads = api.calls.filter((url) => url.pathname.endsWith("/boards")).length;
     await order(page).focus();
-    await page.keyboard.press("Home");
-    for (let step = 0; step < 3; step++) await page.keyboard.press("ArrowDown");
+    // Headless Chromium on macOS opens a native popup on arrow keys. Use
+    // the select's keyboard type-ahead there, leaving other platforms unchanged.
+    if (process.platform === "darwin") await page.keyboard.press("c");
+    else {
+      await page.keyboard.press("Home");
+      for (let step = 0; step < 3; step++) await page.keyboard.press("ArrowDown");
+    }
     await expect(order(page)).toHaveValue("contributor_ascending");
     await expect(table(page).getByRole("rowheader")).toHaveText([
       "synthetic-a",
@@ -119,9 +124,13 @@ test("mobile cards expose visible keyboard sorting with the same row information
     );
     await expect(order(page)).toBeVisible();
     await order(page).focus();
-    await page.keyboard.press("End");
+    if (process.platform === "darwin") {
+      // Cycle through both "Published value" options.
+      await page.keyboard.press("p");
+      await page.keyboard.press("p");
+    } else await page.keyboard.press("End");
     await expect(order(page)).toHaveValue("value_descending");
-    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press(process.platform === "darwin" ? "p" : "ArrowUp");
     await expect(order(page)).toHaveValue("value_ascending");
     await expect(table(page).getByRole("rowheader")).toHaveText([
       "synthetic-c",
@@ -136,7 +145,13 @@ test("mobile cards expose visible keyboard sorting with the same row information
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     expect((await new AxeBuilder({ page }).include("main").analyze()).violations).toEqual([]);
     await page.screenshot({ path: info.outputPath("board-page-sorting-320px.png"), fullPage: true });
-    await page.keyboard.press("Home");
+    if (process.platform === "darwin") {
+      // Re-enter the control to reset its type-ahead prefix before "Original API order".
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      await expect(order(page)).toBeFocused();
+      await page.keyboard.press("o");
+    } else await page.keyboard.press("Home");
     await expect(order(page)).toHaveValue("api");
     await expect(table(page).getByRole("rowheader")).toHaveText([
       "synthetic-b",
