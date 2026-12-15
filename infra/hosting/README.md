@@ -133,7 +133,7 @@ stopped-runtime migrations) from the DML-only runtime role
    ALTER DEFAULT PRIVILEGES FOR ROLE leaderboard_migrator_staging IN SCHEMA leaderboard_ingestion, leaderboard_pipeline
      GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO leaderboard_app_staging;
    ```
-4. Confirm neither role is a superuser (`SELECT rolname, rolsuper FROM pg_roles WHERE rolname IN ('leaderboard_migrator_staging', 'leaderboard_app_staging');` returns `f` for both) and confirm `PG_POOL_MAX=16` in `/etc/leaderboard/runtime.env` (leaving 6 connections of headroom under the plan's 22-connection limit).
+4. Confirm neither role is a superuser (`SELECT rolname, rolsuper FROM pg_roles WHERE rolname IN ('leaderboard_migrator_staging', 'leaderboard_app_staging');` returns `f` for both) and confirm `PG_POOL_MAX=16` in `/etc/leaderboard/runtime.env` (leaving 6 connections of headroom under the plan's 22-connection limit). Only the unified host runtime (issue #48) reads this value; nothing on `main` enforces it.
 
 ---
 

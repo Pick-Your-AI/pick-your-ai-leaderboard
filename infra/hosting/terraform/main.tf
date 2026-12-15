@@ -143,7 +143,8 @@ resource "digitalocean_firewall" "backend" {
     destination_addresses = ["0.0.0.0/0", "::/0"]
   }
 
-  # Outbound PostgreSQL strictly to this environment's private VPC CIDR
+  # Droplet egress to the database port inside this environment's VPC. Cloud Firewalls do not
+  # apply to managed databases: digitalocean_database_firewall is what restricts who can connect.
   outbound_rule {
     protocol              = "tcp"
     port_range            = "25060"

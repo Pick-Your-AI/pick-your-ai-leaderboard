@@ -226,7 +226,9 @@ Provisioned per environment via
   Cap combined application pool maxima at **`PG_POOL_MAX=16`** across all
   in-process components per environment, leaving 6 connections for migrations,
   backups, and emergency operator inspection. Never grant separate 16-connection
-  pools to individual modules.
+  pools to individual modules. The unified host runtime (issue #48) reads and
+  enforces `PG_POOL_MAX`; the processes on `main` today do not read it, and the
+  ingestion CLI uses a fixed pool of 4.
 - **No autoscaling initially:** Leave horizontal standby/read-only nodes and
   automatic storage expansion disabled initially so cost stays bounded under
   the `$200/mo` ceiling. Starting 2026-10-15 for new accounts (extended to all
@@ -349,7 +351,8 @@ Use the same region's private VPC database hostname, authenticated TLS
 database credentials per environment. Follow DigitalOcean's
 [PostgreSQL security guidance](https://docs.digitalocean.com/products/databases/postgresql/how-to/secure/)
 and never disable certificate or hostname verification. Cloud Firewalls protect
-the VMs, while Managed PostgreSQL trusted sources restrict database access to
+the VMs only; they do not apply to managed databases. Managed PostgreSQL trusted
+sources (`digitalocean_database_firewall`) are what restrict database access to
 the exact environment's Droplet ID. Use explicit separate, unpeered
 [VPC networks](https://docs.digitalocean.com/products/networking/vpc/details/features/),
 not a shared regional default, and verify staging cannot reach production's
