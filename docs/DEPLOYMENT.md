@@ -1,5 +1,7 @@
 # Deploying `leaderboard.pickyour.ai` (Static Frontend on GoDaddy)
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/operations/leaderboard-deployment)
+
 Static web hosting and zero-downtime SSH/rsync release runbook for the Pick Your AI Leaderboard frontend at **`https://leaderboard.pickyour.ai`**.
 
 > [!NOTE]
@@ -23,6 +25,9 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
                                       origin (`BACKEND_ORIGIN` + `X-Edge-Origin-Secret`;
                                       GoDaddy returns 404 if hit directly)
 ```
+
+> [!IMPORTANT]
+> The edge proxy Worker only adds `X-Edge-Origin-Secret`. Nothing on `main` verifies that header yet, and `/controls/*` is served by `apps/controls`, which no backend proxy routes to yet. The verifier and routing arrive with the backend hosting change ([#578](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/pull/578)). Until that backend is deployed, the Worker is not a security boundary and must not be deployed; see [edge-proxy/README.md](../edge-proxy/README.md#what-the-backend-must-provide).
 
 ### Origin constraints & isolation
 

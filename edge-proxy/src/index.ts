@@ -93,6 +93,7 @@ const UNSAFE_PATH_RE = /\/\/|%2f|%5c|\\|%25|%0[0-9a-f]|%1[0-9a-f]|%7f|[\u0000-\u
 const WEBHOOK_CONTENT_TYPE_RE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
 const DNS_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const IPV6_LITERAL_RE = /^[0-9a-f:.]{2,45}$/i;
 
 class ProxyHttpError extends Error {
   readonly status: number;
@@ -200,6 +201,12 @@ function parseOriginSecret(raw: string | undefined): string {
   return secret;
 }
 
+/** True for a bare IPv4 or IPv6 address, the only shapes Cloudflare puts in CF-Connecting-IP. */
+export function isIpLiteral(value: string): boolean {
+  if (IPV4_LITERAL_RE.test(value)) return value.split(".").every((octet) => Number(octet) <= 255);
+  return value.includes(":") && IPV6_LITERAL_RE.test(value);
+}
+
 function copyAllowedRequestHeaders(
   source: Headers,
   allowedNames: readonly string[],
@@ -216,6 +223,10 @@ function copyAllowedRequestHeaders(
   out.set("accept-encoding", "identity");
   // Always overwrite origin-authentication and forwarding headers so clients cannot spoof them.
   out.set(EDGE_ORIGIN_AUTH_HEADER, originSecret);
+  // The backend sees the Worker's egress address, so pass the visitor address on. It comes only
+  // from Cloudflare's CF-Connecting-IP; a client-supplied X-Forwarded-For is never copied.
+  const clientIp = (source.get("cf-connecting-ip") ?? "").trim();
+  if (isIpLiteral(clientIp)) out.set("x-forwarded-for", clientIp);
   out.set("x-edge-proxy", "pickyour-leaderboard-edge");
   out.set("x-forwarded-host", allowedHost);
   out.set("x-forwarded-proto", "https");

@@ -62,6 +62,8 @@ http_status() {
 }
 ok() { echo "  ok   $*"; }
 bad() { echo "  FAIL $*"; fail=1; }
+# A check the verifier could not complete: reported, not counted as proof or as failure.
+warn() { echo "  WARN $*"; }
 
 echo "Verifying $BASE serves commit $SHA"
 
@@ -380,8 +382,10 @@ if [ -n "$ORIGIN_IP" ]; then
   if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --connect-to "www.$HOST:80:$ORIGIN_CONNECT_HOST:80" "http://www.$HOST/leaderboards?x=1")"; then
     www_loc="000 "
   fi
-  if [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] || [[ "$www_loc" == 403* ]]; then
-    ok "www -> canonical or origin-locked on origin ($www_loc)"
+  if [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]]; then
+    ok "www -> canonical on origin ($www_loc)"
+  elif [[ "$www_loc" == 403* ]]; then
+    warn "www on origin blocked the verifier ($www_loc); the canonical redirect is not proven"
   else
     bad "www redirect on origin: $www_loc"
   fi
