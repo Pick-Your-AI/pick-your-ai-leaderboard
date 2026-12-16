@@ -8,6 +8,8 @@ import { PublicScopeProvenance } from "./PublicScope.tsx";
 import { WindowBounds } from "../components/DisplayTimeZone.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
 import { BrandMark } from "../components/BrandMark.tsx";
+import { RankCell } from "../components/RankCell.tsx";
+import { resultExplanation, tiedRanks } from "./result-wording.ts";
 import {
   apiBase,
   catalog,
@@ -443,6 +445,9 @@ function WallDisplay({
   };
   const content = frame?.content;
   const meta = content?.value;
+  // A rank shared on this page, or continued from the previous page, is shown as a tie.
+  const ties =
+    content?.kind === "board" ? tiedRanks(content.value.rows, frame!.position.previousRank) : new Set<number>();
   const displaySummary = frame
     ? `${frame.content.kind === "board" ? frame.content.value.metric.name : "Contributor roll"} · page ${frame.position.page} · snapshot ${frame.content.value.snapshotId}. Source health: ${frame.health.status === "stale_or_degraded" ? "stale or degraded" : "recently reconciled"}.`
     : "";
@@ -555,7 +560,15 @@ function WallDisplay({
                       const label = actorName(row.actor, row.actorId);
                       return (
                         <tr key={row.actorId}>
-                          <td>{row.rank ?? "Unranked"}</td>
+                          <td>
+                            {row.rank === null ? (
+                              "Unranked"
+                            ) : ties.has(row.rank) ? (
+                              <RankCell row={{ rank: row.rank, tied: true }} />
+                            ) : (
+                              row.rank
+                            )}
+                          </td>
                           <td>
                             <a
                               href={uiHref(`/contributors/${encodeURIComponent(row.actorId)}`, {
@@ -566,9 +579,7 @@ function WallDisplay({
                             >
                               {label}
                             </a>
-                            <span className="api-wall-detail">
-                              {row.result.state} · coverage {row.result.coverage.state}
-                            </span>
+                            <span className="api-wall-detail">{resultExplanation(row.result)}</span>
                           </td>
                           <td>
                             <strong>{number(row.result.value)}</strong>
