@@ -1,0 +1,454 @@
+name: Deploy static site (GoDaddy)
+
+# Static frontend deployment to GoDaddy cPanel hosting for https://leaderboard.pickyour.ai.
+# Automatic: push to main -> runtime-ci.yml -> prepare-site.yml -> this workflow. A build that is
+# not newer than the live release is skipped. Backend deployment and launch acceptance (#131) are
+# separate. Every deploy uses a checked build candidate produced by
+# `.github/workflows/prepare-site.yml` and passes full build-provenance.json SHA-256 verification.
+#
+# Manual dispatch is gated to main and actors listed in the DEPLOY_DISPATCHERS repository variable.
+# Supports rolling back to any retained GoDaddy release via `rollback_to=<full 40-char sha>`.
+# Runbook: docs/DEPLOYMENT.md
+
+on:
+  workflow_run:
+    workflows: [Prepare checked site build]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Full 40-char lowercase commit SHA of the checked prepare-site build to deploy (leave empty when rolling back)'
+        required: false
+        default: ''
+      prepare_run_id:
+        description: 'Workflow run ID of the successful "Prepare checked site build" run for source_sha (leave empty when rolling back)'
+        required: false
+        default: ''
+      artifact_name:
+        description: 'Optional exact site-build-... artifact name from prepare_run_id (auto-resolved if unique)'
+        required: false
+        default: ''
+      rollback_to:
+        description: 'Full 40-char lowercase commit SHA of a retained GoDaddy static release to re-activate (mutually exclusive with deploy)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  select-build:
+    name: select checked build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.triggering_actor &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'workflow_run' &&
+        github.event.workflow_run.path == '.github/workflows/prepare-site.yml' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' &&
+        !inputs.rollback_to &&
+        contains(format(',{0},', vars.DEPLOY_DISPATCHERS), format(',{0},', github.triggering_actor))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      source_sha: ${{ steps.select.outputs.source_sha }}
+      prepare_run_id: ${{ steps.select.outputs.prepare_run_id }}
+      artifact_name: ${{ steps.select.outputs.artifact_name }}
+    steps:
+      - name: Select the build to deploy
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_SHA: ${{ inputs.source_sha }}
+          INPUT_RUN_ID: ${{ inputs.prepare_run_id }}
+          INPUT_ARTIFACT: ${{ inputs.artifact_name }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          sha="$INPUT_SHA" run_id="$INPUT_RUN_ID" artifact="$INPUT_ARTIFACT"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            # The prepare run's head_sha is main's tip when it started, not necessarily the commit it
+            # built, so take the source commit from the artifact name. Provenance checks confirm it.
+            run_id="$TRIGGER_RUN_ID"
+            names="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .name')"
+            pattern="^site-build-[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*-${run_id}-${TRIGGER_RUN_ATTEMPT}\$"
+            artifact="$(grep -E "$pattern" <<<"$names" || true)"
+            [[ "$artifact" =~ ^site-build-([0-9a-f]{40})-[0-9-]+$ ]] || {
+              echo "Expected exactly one site-build artifact from run ${run_id} attempt ${TRIGGER_RUN_ATTEMPT}" >&2
+              exit 1
+            }
+            sha="${BASH_REMATCH[1]}"
+          fi
+          {
+            echo "source_sha=$sha"
+            echo "prepare_run_id=$run_id"
+            echo "artifact_name=$artifact"
+          } >>"$GITHUB_OUTPUT"
+
+  deploy-static:
+    name: deploy static (GoDaddy)
+    needs: select-build
+    # select-build carries the trigger, branch and actor gates; a skip there skips this job.
+    if: needs.select-build.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    concurrency:
+      group: leaderboard-production-static
+      cancel-in-progress: false
+    env:
+      SOURCE_SHA: ${{ needs.select-build.outputs.source_sha }}
+      PREPARE_RUN_ID: ${{ needs.select-build.outputs.prepare_run_id }}
+      ARTIFACT_NAME_INPUT: ${{ needs.select-build.outputs.artifact_name }}
+      PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+      GODADDY_HOST: ${{ vars.GODADDY_HOST }}
+    steps:
+      - name: Validate deployment inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "source_sha must be a full 40-char lowercase sha" >&2; exit 1; }
+          [[ "$PREPARE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "prepare_run_id must be a positive integer run ID" >&2; exit 1; }
+          if [ -n "$ARTIFACT_NAME_INPUT" ]; then
+            [[ "$ARTIFACT_NAME_INPUT" =~ ^site-build-[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*$ ]] || {
+              echo "artifact_name does not match expected site-build naming format" >&2
+              exit 1
+            }
+          fi
+          [ -n "$PRODUCTION_URL" ] || { echo "PRODUCTION_URL environment variable is required" >&2; exit 1; }
+          [ -n "$GODADDY_HOST" ] || { echo "GODADDY_HOST environment variable is required" >&2; exit 1; }
+
+      - name: Check out reviewed deploy tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify prepare-site run and resolve exact artifact
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          run_file="${RUNNER_TEMP}/prepare-run.json"
+          artifacts_file="${RUNNER_TEMP}/prepare-artifacts.json"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PREPARE_RUN_ID}" >"$run_file"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PREPARE_RUN_ID}/artifacts?per_page=100" >"$artifacts_file"
+          python3 - "$run_file" "$artifacts_file" "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import sys
+
+          run_data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          artifacts_data = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+          output_path = Path(sys.argv[3])
+          expected_repo = os.environ["GITHUB_REPOSITORY"]
+          expected_sha = os.environ["SOURCE_SHA"]
+          prepare_run_id = os.environ["PREPARE_RUN_ID"]
+          explicit_name = os.environ.get("ARTIFACT_NAME_INPUT", "").strip()
+
+          if run_data.get("path") != ".github/workflows/prepare-site.yml":
+              raise SystemExit(f"Run {prepare_run_id} is not prepare-site.yml ({run_data.get('path')!r})")
+          if run_data.get("event") != "workflow_run":
+              raise SystemExit(f"Run {prepare_run_id} event mismatch: {run_data.get('event')!r} != 'workflow_run'")
+          if run_data.get("head_branch") != "main":
+              raise SystemExit(f"Run {prepare_run_id} branch mismatch: {run_data.get('head_branch')!r} != 'main'")
+          if run_data.get("status") != "completed" or run_data.get("conclusion") != "success":
+              raise SystemExit(
+                  f"Run {prepare_run_id} did not succeed (status={run_data.get('status')!r}, conclusion={run_data.get('conclusion')!r})"
+              )
+          repo_full = (run_data.get("repository") or {}).get("full_name")
+          if repo_full != expected_repo:
+              raise SystemExit(f"Run {prepare_run_id} repository mismatch: {repo_full!r} != {expected_repo!r}")
+          head_repo_full = (run_data.get("head_repository") or {}).get("full_name")
+          if head_repo_full != expected_repo:
+              raise SystemExit(f"Run {prepare_run_id} head_repository mismatch: {head_repo_full!r} != {expected_repo!r}")
+          workflow_commit = run_data.get("head_sha")
+          if not isinstance(workflow_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", workflow_commit):
+              raise SystemExit(f"Run {prepare_run_id} invalid head_sha: {workflow_commit!r}")
+
+          name_re = re.compile(
+              rf"^site-build-{re.escape(expected_sha)}-[1-9][0-9]*-[1-9][0-9]*-{re.escape(prepare_run_id)}-[1-9][0-9]*$"
+          )
+          matches = [
+              a["name"]
+              for a in artifacts_data.get("artifacts", [])
+              if not a.get("expired")
+              and isinstance(a.get("name"), str)
+              and name_re.fullmatch(a["name"])
+          ]
+          if explicit_name:
+              if explicit_name not in matches:
+                  raise SystemExit(
+                      f"Requested artifact {explicit_name!r} not found among valid candidates for {expected_sha}: {matches}"
+                  )
+              chosen = explicit_name
+          else:
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"Expected exactly 1 unexpired artifact for {expected_sha} in run {prepare_run_id}, found {len(matches)}: {matches}"
+                  )
+              chosen = matches[0]
+
+          with output_path.open("a", encoding="utf-8") as fh:
+              fh.write(f"artifact_name={chosen}\n")
+              fh.write(f"workflow_commit={workflow_commit}\n")
+          print(f"Resolved artifact: {chosen} (workflow commit {workflow_commit})")
+          PY
+
+      - name: Download checked build candidate from prepare-site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.select-build.outputs.prepare_run_id }}
+          name: ${{ steps.resolve.outputs.artifact_name }}
+          path: ${{ runner.temp }}/site-build
+
+      - name: Verify build-provenance.json and every file SHA-256
+        shell: bash
+        env:
+          WORKFLOW_COMMIT: ${{ steps.resolve.outputs.workflow_commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/deploy/verify-provenance.py \
+            --artifact-dir "${RUNNER_TEMP}/site-build" \
+            --expected-repo "${GITHUB_REPOSITORY}" \
+            --expected-sha "${SOURCE_SHA}" \
+            --expected-prepare-run-id "${PREPARE_RUN_ID}" \
+            --expected-workflow-commit "${WORKFLOW_COMMIT}" \
+            --expected-htaccess "deploy/.htaccess"
+
+      - name: Configure SSH
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.GODADDY_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GODADDY_SSH_KNOWN_HOSTS }}
+          HOST: ${{ vars.GODADDY_HOST }}
+          PORT: ${{ vars.GODADDY_PORT }}
+          USER_NAME: ${{ vars.GODADDY_USERNAME }}
+        run: bash scripts/deploy/setup-ssh.sh
+
+      # Two CI runs can finish out of order. Never replace the live release with an older commit
+      # automatically; a manual dispatch may.
+      - name: Check the build is newer than the live release
+        id: freshness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          deploy=true
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            live="$(ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh | tr -d '\r' | sed -n 's/^current=//p')"
+            if [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+              relation="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${live}...${SOURCE_SHA}" --jq .status)"
+              echo "Build $SOURCE_SHA is $relation relative to live $live"
+              case "$relation" in
+                ahead) ;;
+                identical | behind) deploy=false ;;
+                *) echo "Live release and build have diverged; deploy manually" >&2; exit 1 ;;
+              esac
+            fi
+          fi
+          echo "deploy=$deploy" >>"$GITHUB_OUTPUT"
+
+      - name: Upload release to ~/leaderboard-releases/<sha>
+        if: steps.freshness.outputs.deploy == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          staging="$(ssh pyai-leaderboard 'bash -s' -- prepare "$SOURCE_SHA" < scripts/deploy/remote-release.sh | tr -d '\r' | tail -n 1)"
+          [[ "$staging" =~ ^/[A-Za-z0-9._/-]+/leaderboard-releases/\.incoming-${SOURCE_SHA}$ ]]
+          [[ "$staging" != *..* ]]
+          rsync -rptzcs --no-links --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r -e ssh \
+            "${RUNNER_TEMP}/site-build/public/" "pyai-leaderboard:$staging/"
+          ssh pyai-leaderboard 'bash -s' -- finalize "$SOURCE_SHA" < scripts/deploy/remote-release.sh
+
+      - name: Validate release on host
+        if: steps.freshness.outputs.deploy == 'true'
+        shell: bash
+        run: ssh pyai-leaderboard 'bash -s' -- validate "$SOURCE_SHA" < scripts/deploy/remote-release.sh
+
+      - name: Activate release
+        id: activate
+        if: steps.freshness.outputs.deploy == 'true'
+        shell: bash
+        run: ssh pyai-leaderboard 'bash -s' -- activate "$SOURCE_SHA" < scripts/deploy/remote-release.sh
+
+      - name: Verify live site
+        id: verify
+        if: steps.freshness.outputs.deploy == 'true'
+        shell: bash
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: bash scripts/deploy/verify-live.sh "$SOURCE_SHA" "$PRODUCTION_URL"
+
+      - name: Restore previous release on failure
+        if: failure() && (steps.activate.outcome == 'success' || steps.activate.outcome == 'failure')
+        shell: bash
+        env:
+          ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
+        run: |
+          phase="activated"
+          if [ "$ACTIVATE_OUTCOME" = "failure" ]; then phase="activating"; fi
+          ssh pyai-leaderboard 'bash -s' -- restore "$SOURCE_SHA" "$phase" < scripts/deploy/remote-release.sh
+          ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh
+
+      - name: Prune old releases (keep 5)
+        if: success() && steps.freshness.outputs.deploy == 'true'
+        shell: bash
+        run: ssh pyai-leaderboard 'bash -s' -- prune 5 < scripts/deploy/remote-release.sh
+
+      - name: Summary
+        if: always()
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ steps.resolve.outputs.artifact_name }}
+          ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          {
+            echo "### Leaderboard static deploy"
+            echo "- Source commit: \`$SOURCE_SHA\`"
+            echo "- Prepare run ID: \`$PREPARE_RUN_ID\`"
+            echo "- Artifact: \`${ARTIFACT_NAME:-<unresolved>}\`"
+            echo "- URL: $PRODUCTION_URL"
+            echo "- Activate: ${ACTIVATE_OUTCOME:-skipped} · Verify: ${VERIFY_OUTCOME:-skipped}"
+            if [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
+              echo '```'
+              ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
+              echo '```'
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Remove SSH key
+        if: always()
+        shell: bash
+        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config
+
+  rollback-static:
+    name: rollback static (GoDaddy)
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.rollback_to != '' &&
+      github.actor == github.triggering_actor &&
+      contains(format(',{0},', vars.DEPLOY_DISPATCHERS), format(',{0},', github.triggering_actor))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    concurrency:
+      group: leaderboard-production-static
+      cancel-in-progress: false
+    env:
+      TARGET: ${{ inputs.rollback_to }}
+      SOURCE_SHA_INPUT: ${{ inputs.source_sha }}
+      PREPARE_RUN_ID_INPUT: ${{ inputs.prepare_run_id }}
+      ARTIFACT_NAME_INPUT: ${{ inputs.artifact_name }}
+      PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+      GODADDY_HOST: ${{ vars.GODADDY_HOST }}
+    steps:
+      - name: Validate rollback input
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || { echo "rollback_to must be a full 40-char lowercase sha" >&2; exit 1; }
+          if [ -n "$SOURCE_SHA_INPUT" ] || [ -n "$PREPARE_RUN_ID_INPUT" ] || [ -n "$ARTIFACT_NAME_INPUT" ]; then
+            echo "rollback_to is mutually exclusive with source_sha, prepare_run_id, and artifact_name" >&2
+            exit 1
+          fi
+          [ -n "$PRODUCTION_URL" ] || { echo "PRODUCTION_URL environment variable is required" >&2; exit 1; }
+          [ -n "$GODADDY_HOST" ] || { echo "GODADDY_HOST environment variable is required" >&2; exit 1; }
+
+      - name: Check out reviewed deploy tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure SSH
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.GODADDY_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GODADDY_SSH_KNOWN_HOSTS }}
+          HOST: ${{ vars.GODADDY_HOST }}
+          PORT: ${{ vars.GODADDY_PORT }}
+          USER_NAME: ${{ vars.GODADDY_USERNAME }}
+        run: bash scripts/deploy/setup-ssh.sh
+
+      - name: Validate retained release
+        shell: bash
+        run: |
+          ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh
+          ssh pyai-leaderboard 'bash -s' -- validate "$TARGET" < scripts/deploy/remote-release.sh
+
+      - name: Activate rollback target
+        id: activate
+        shell: bash
+        run: ssh pyai-leaderboard 'bash -s' -- activate "$TARGET" < scripts/deploy/remote-release.sh
+
+      - name: Verify live site
+        id: verify
+        shell: bash
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: bash scripts/deploy/verify-live.sh "$TARGET" "$PRODUCTION_URL"
+
+      - name: Restore on failure
+        if: failure() && (steps.activate.outcome == 'success' || steps.activate.outcome == 'failure')
+        shell: bash
+        env:
+          ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
+        run: |
+          phase="activated"
+          if [ "$ACTIVATE_OUTCOME" = "failure" ]; then phase="activating"; fi
+          ssh pyai-leaderboard 'bash -s' -- restore "$TARGET" "$phase" < scripts/deploy/remote-release.sh
+          ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh
+
+      - name: Summary
+        if: always()
+        shell: bash
+        env:
+          ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          {
+            echo "### Leaderboard static rollback"
+            echo "- Target commit: \`$TARGET\`"
+            echo "- URL: $PRODUCTION_URL"
+            echo "- Activate: ${ACTIVATE_OUTCOME:-skipped} · Verify: ${VERIFY_OUTCOME:-skipped}"
+            if [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
+              echo '```'
+              ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
+              echo '```'
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Remove SSH key
+        if: always()
+        shell: bash
+        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config

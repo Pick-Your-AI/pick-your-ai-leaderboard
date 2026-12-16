@@ -92,7 +92,7 @@ Preserve keyboard focus, meaningful heading structure and screen-reader announce
 
 **Topic:** Repository and product name
 
-**Master:** Proposed repository pick-your-ai-leaderboard; proposed product PickYour.AI Credits.
+**Master:** Proposed repository pick-your-ai-leaderboard; proposed product Pick Your AI Credits.
 
 **Consultant:** Example repository credits.
 
