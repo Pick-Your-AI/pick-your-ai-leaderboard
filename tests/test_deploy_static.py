@@ -212,15 +212,15 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
     def test_setup_ssh_rejects_directive_injection_in_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             for bad_env in (
-                {"HOST": "107.180.118.46\nProxyCommand id", "PORT": "22", "USER_NAME": "alice"},
-                {"HOST": "107.180.118.46", "PORT": "99999", "USER_NAME": "alice"},
-                {"HOST": "107.180.118.46", "PORT": "22", "USER_NAME": "alice bob"},
+                {"HOST": "192.0.2.10\nProxyCommand id", "PORT": "22", "USER_NAME": "alice"},
+                {"HOST": "192.0.2.10", "PORT": "99999", "USER_NAME": "alice"},
+                {"HOST": "192.0.2.10", "PORT": "22", "USER_NAME": "alice bob"},
             ):
                 env = {
                     "PATH": "/usr/bin:/bin",
                     "HOME": tmp,
                     "SSH_KEY": "synthetic-key",
-                    "KNOWN_HOSTS": "107.180.118.46 ssh-ed25519 AAAA",
+                    "KNOWN_HOSTS": "192.0.2.10 ssh-ed25519 AAAA",
                     **bad_env,
                 }
                 result = subprocess.run(["bash", str(SETUP_SSH)], env=env, capture_output=True, text=True, check=False)
@@ -240,7 +240,9 @@ class StaticDeployWorkflowContractTests(unittest.TestCase):
         for expected in (
             "Domains → Create A New Domain",
             "leaderboard.pickyour.ai",
-            "ofufzq652wn5",
+            "<cpanel-ssh-user>",
+            "<origin-ip>",
+            "$HOME/public_html/leaderboard.pickyour.ai",
             "~/public_html/leaderboard.pickyour.ai",
             'Uncheck "Share document root"',
             "chmod 755",
