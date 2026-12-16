@@ -8,27 +8,9 @@ import type { Density } from "../lib/scope.ts";
 import { Link, ScopedLink } from "../lib/router.tsx";
 import { CountLink } from "./CountLink.tsx";
 import { PersonName, publicPersonLabel } from "./Receipt.tsx";
+import { RankCell } from "./RankCell.tsx";
 
-function ordinal(rank: number): string {
-  const suffix =
-    rank % 10 === 1 && rank % 100 !== 11
-      ? "st"
-      : rank % 10 === 2 && rank % 100 !== 12
-        ? "nd"
-        : rank % 10 === 3 && rank % 100 !== 13
-          ? "rd"
-          : "th";
-  return `${rank}${suffix}`;
-}
-
-export function RankCell({ row }: { row: Pick<BoardRow, "rank" | "tied"> }) {
-  return (
-    <>
-      <span aria-hidden="true">{row.tied ? `=${row.rank}` : row.rank}</span>
-      <span className="visually-hidden">{row.tied ? `Tied ${ordinal(row.rank)}` : ordinal(row.rank)}</span>
-    </>
-  );
-}
+export { RankCell };
 
 export type BoardSort = "rank" | "name";
 
