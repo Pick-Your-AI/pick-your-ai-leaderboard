@@ -9,7 +9,7 @@ import { WindowBounds } from "../components/DisplayTimeZone.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
 import { BrandMark } from "../components/BrandMark.tsx";
 import { RankCell } from "../components/RankCell.tsx";
-import { resultExplanation, tiedRanks } from "./result-wording.ts";
+import { resultExplanation, resultHeadline, tiedRanks } from "./result-wording.ts";
 import {
   apiBase,
   catalog,
@@ -582,7 +582,7 @@ function WallDisplay({
                             <span className="api-wall-detail">{resultExplanation(row.result)}</span>
                           </td>
                           <td>
-                            <strong>{number(row.result.value)}</strong>
+                            <strong>{resultHeadline(row.result)}</strong>
                             <span className="api-wall-detail">
                               {row.pending?.valueClass ?? "Value class unknown"} · {row.pending?.count ?? "Unknown"}{" "}
                               pending

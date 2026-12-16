@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { Board } from "../src/remote/client.ts";
 import {
@@ -91,4 +92,17 @@ test("a rank continued from the previous page is a tie only when this page start
   assert.equal(tiedRanks([{ rank: 4 }, { rank: 5 }], 3).size, 0);
   assert.equal(tiedRanks([{ rank: null }, { rank: 3 }], 3).size, 0);
   assert.equal(tiedRanks([], 3).size, 0);
+});
+
+test("board, profile and wall value cells all use the shared headline", () => {
+  // The wall once rendered a missing value through its own number helper, so an
+  // unavailable or unsupported result read "Unknown" there but not on the board.
+  for (const file of ["App.tsx", "Wall.tsx"]) {
+    const source = readFileSync(new URL(`../src/remote/${file}`, import.meta.url), "utf8");
+    assert.match(source, /<strong>\{resultHeadline\((row\.)?result\)\}<\/strong>/, file);
+    assert.doesNotMatch(source, /number\((row\.)?result\.value\)/, file);
+  }
+  for (const state of ["unavailable", "unsupported"] as const) {
+    assert.notEqual(resultHeadline(result(state, undefined)), "Unknown", state);
+  }
 });
