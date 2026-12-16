@@ -104,7 +104,12 @@ function row(page: Page, letter: string) {
 }
 
 async function movement(page: Page, letter: string, rank: string, text: string) {
-  await expect(row(page, letter).getByRole("cell").nth(0)).toHaveText(rank);
+  const cell = row(page, letter).getByRole("cell").nth(0);
+  if (rank.startsWith("=")) {
+    // A rank shared with another loaded row shows "=3" and is announced as "Tied 3rd".
+    await expect(cell.locator('[aria-hidden="true"]')).toHaveText(rank);
+    await expect(cell.locator(".visually-hidden")).toHaveText(/^Tied \d+(st|nd|rd|th)$/);
+  } else await expect(cell).toHaveText(rank);
   await expect(row(page, letter).getByRole("cell").nth(1)).toHaveText(text);
 }
 
@@ -196,8 +201,8 @@ test("real engine movement, dense ties and cursor exports preserve the selected 
     await expect(table.getByRole("rowheader")).toHaveText(["synthetic-b", "synthetic-a", "synthetic-c", "synthetic-d"]);
     await movement(page, "b", "1", "Up 1 rank");
     await movement(page, "a", "2", "Down 1 rank");
-    await movement(page, "c", "3", "New entrant; no previous rank");
-    await movement(page, "d", "3", "Rank unchanged");
+    await movement(page, "c", "=3", "New entrant; no previous rank");
+    await movement(page, "d", "=3", "Rank unchanged");
     const accessibility = await new AxeBuilder({ page }).include("main").analyze();
     expect(accessibility.violations).toEqual([]);
     await expect(page.getByRole("region", { name: "Rank comparison" })).toContainText(
@@ -389,7 +394,7 @@ for (const scenario of [
       await page.getByRole("button", { name: "Recheck current publication controls" }).click();
       await movement(page, "b", "1", scenario.text);
       await movement(page, "a", "2", scenario.text);
-      await movement(page, "d", "3", scenario.text);
+      await movement(page, "d", "=3", scenario.text);
       await expect(row(page, "b").getByRole("cell").nth(2)).toContainText("4");
       await expect(row(page, "a").getByRole("cell").nth(2)).toContainText("3");
       await expect(page.getByText(/^(Up|Down) \d+ ranks?$/)).toHaveCount(0);
