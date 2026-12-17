@@ -1,6 +1,7 @@
 export type Visibility = "public" | "private" | "unknown" | "unavailable";
 
 export * from "./client.js";
+export * from "./app-auth.js";
 export * from "./checkpoints.js";
 export type { QuotaResource, QuotaObservation, QuotaDiagnostics } from "./quota.js";
 export * from "./normalizers.js";

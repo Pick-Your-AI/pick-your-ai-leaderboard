@@ -1,0 +1,14 @@
+# Daily coordinated encrypted backup timer (supports <= 24h RPO objective in docs/OPERATIONS_PLAN.md).
+# Install at: /etc/systemd/system/leaderboard-backup.timer
+
+[Unit]
+Description=Daily Coordinated Encrypted Backup Timer for Pick Your AI Leaderboard
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=leaderboard-backup.service
+
+[Install]
+WantedBy=timers.target

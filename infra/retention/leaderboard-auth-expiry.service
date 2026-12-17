@@ -1,0 +1,37 @@
+# Scheduled authentication-state expiry oneshot unit for Pick Your AI Leaderboard.
+# Install at: /etc/systemd/system/leaderboard-auth-expiry.service
+#
+# Coordinates safely with the running single-process host via SQLite's busy_timeout +
+# BEGIN IMMEDIATE transaction locking on /var/lib/leaderboard/controls/controls.sqlite (0600).
+
+[Unit]
+Description=Pick Your AI Leaderboard Controls Authentication State Expiry
+Documentation=https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/blob/main/docs/OPERATIONS_PLAN.md
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=leaderboard
+Group=leaderboard
+WorkingDirectory=/opt/leaderboard/current
+Environment=LEADERBOARD_CONTROLS_DB_PATH=/var/lib/leaderboard/controls/controls.sqlite
+ExecStart=/bin/sh -c 'rel=$(readlink -f /opt/leaderboard/current) && exec /usr/bin/node "$rel/infra/retention/run-controls-expiry.mjs" --authorize --skip-if-empty'
+
+TimeoutStartSec=60s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/leaderboard/controls
+InaccessiblePaths=/etc/leaderboard/tls /etc/leaderboard/backup /etc/leaderboard/secrets.env /etc/leaderboard/runtime.env /etc/leaderboard/github-app.pem /etc/leaderboard/nginx-origin-secret.conf /var/lib/leaderboard/checkpoints /var/lib/leaderboard/checkpoint-authority /var/lib/leaderboard/backups
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+PrivateNetwork=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=leaderboard-auth-expiry
