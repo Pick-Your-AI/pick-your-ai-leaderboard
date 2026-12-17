@@ -10,6 +10,7 @@ import {
   type ProgramRecord,
 } from "./program-directory.ts";
 import { selectionScope } from "./public-scope.ts";
+import { resultExplanation, resultHeadline } from "./result-wording.ts";
 import { ContributorParticipation } from "./Participation.tsx";
 import { ContributorOrganizationHistory } from "./ParticipationHistory.tsx";
 import { EvidenceDrawer, EvidenceProof, Receipt } from "./Evidence.tsx";
@@ -235,15 +236,9 @@ function Value({
 }) {
   return (
     <>
-      <strong>
-        {result.value === undefined
-          ? "Unknown"
-          : result.value.toLocaleString(undefined, { maximumSignificantDigits: 21 })}
-      </strong>{" "}
+      <strong>{resultHeadline(result)}</strong>{" "}
       {pending && (pending.valueClass === "qualified" ? "accepted" : pending.valueClass)}{" "}
-      <span className="muted">
-        {result.state}; coverage {result.coverage.state}
-      </span>
+      <span className="muted">{resultExplanation(result)}</span>
       <p className="small">
         {pending?.count == null ? "Pending unknown" : `${pending.count.toLocaleString()} pending`}
         {pending?.state === "partial" ? " (partial coverage)" : ""}; pending work is not ranked.

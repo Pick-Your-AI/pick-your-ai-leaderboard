@@ -1,4 +1,5 @@
 import React, { useId, useMemo, useState } from "react";
+import { RankCell } from "../components/RankCell.tsx";
 import { uiHref, type Board, type Selection } from "./client.ts";
 import { proofHref } from "./proof.ts";
 import { RankMovementValue } from "./RankComparison.tsx";
@@ -11,6 +12,7 @@ import {
   orderBoardPage,
   type BoardPageOrder,
 } from "./board-page-order.ts";
+import { tiedRanks } from "./result-wording.ts";
 
 export function BoardTable({
   board,
@@ -27,6 +29,8 @@ export function BoardTable({
   const tableId = useId(),
     helpId = useId();
   const rows = useMemo(() => orderBoardPage(board.rows, order), [board.rows, order]);
+  // Ties come from the API order of the whole loaded page, so local sorting never changes them.
+  const ties = useMemo(() => tiedRanks(board.rows), [board.rows]);
   const physical = isPhysicalContextMetric(board.metric.id);
   return (
     <>
@@ -54,8 +58,9 @@ export function BoardTable({
       <p id={helpId}>
         Sorting changes only these {board.rows.length} loaded rows, not the complete board. API ranks, values and
         evidence stay unchanged. Rank and value sorts keep missing entries last; ties retain their original order.
-        Downloads and the next cursor page use the original API order. Tied ranks may continue on another page. A new
-        page or selection resets this control.
+        Downloads and the next cursor page use the original API order. An equals sign, as in =3, marks a rank shared
+        with another row on this page. Tied ranks may continue on another page. A new page or selection resets this
+        control.
       </p>
       <p role="status" className="small">
         Current page order: {boardPageOrders.find((option) => option.value === order)!.label}.
@@ -91,7 +96,13 @@ export function BoardTable({
             {rows.map((row) => (
               <tr key={row.actorId} role="row">
                 <td role="cell" data-label="Rank">
-                  {row.rank === null ? "Unranked" : row.rank}
+                  {row.rank === null ? (
+                    "Unranked"
+                  ) : ties.has(row.rank) ? (
+                    <RankCell row={{ rank: row.rank, tied: true }} />
+                  ) : (
+                    row.rank
+                  )}
                 </td>
                 {board.comparison && (
                   <td role="cell" data-label="Rank movement">
@@ -103,7 +114,7 @@ export function BoardTable({
                     {boardContributorName(row)}
                   </a>
                 </th>
-                <td role="cell" data-label="Value">
+                <td role="cell" data-label="Value and state">
                   {renderValue(row)}
                 </td>
                 <td role="cell" data-label={physical ? "Evidence and change size" : "Evidence"}>
