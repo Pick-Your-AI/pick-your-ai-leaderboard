@@ -101,7 +101,7 @@ This repository contains the complete delivery baseline: **{len(epics)} epics, {
 
 - [Delivery Project]({project_url}) · [Program issue]({program_url})
 - [Product scope](docs/PRODUCT.md) · [Delivery plan and complete task list](docs/DELIVERY_PLAN.md)
-- [Metric catalog](docs/METRICS.md) · [UI concept](docs/UI.md) · [Architecture](docs/ARCHITECTURE.md)
+- [Metric catalog](docs/METRICS.md) · [Vocabulary source index](INDEX.md) · [UI concept](docs/UI.md) · [Architecture](docs/ARCHITECTURE.md)
 - [Contribution and ownership](CONTRIBUTING.md) · [Governance](docs/GOVERNANCE.md)
 - [Organization boundaries and current inventory](docs/organization-boundaries.md) · [Historical source audit](docs/SOURCE_AUDIT.md)
 - [Project configuration and dependency readback](docs/project-configuration-readback-20261018.md)
@@ -384,6 +384,8 @@ All {ui_map['counts']['ui_children']} UI source items map into the existing LB w
 """
     out["docs/GOVERNANCE.md"] = f"""# Contribution governance and decisions
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/charters-and-governance/leaderboard-governance)
+
 Recognition exists to make work discoverable and attributable. It is not a measure of a person's worth or a performance-management system. Activity volume, accepted outcomes and editorial recognition require different labels and evidence.
 
 The [evidence and contributor-rights policy](evidence-contributor-rights.md) defines source admission, voluntary consent, corrections, opt-out, appeals, retention and attributable decisions. Its adoption is separate from source activation, actual deletion and operating acceptance.
@@ -421,6 +423,8 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 [Contribution workflow](../CONTRIBUTING.md) · [Metric catalog](METRICS.md) · [Release gates](OPERATIONS_PLAN.md) · [Structured decision register](../planning/decision-register.json)
 """
     out["docs/OPERATIONS_PLAN.md"] = f"""# Release and operations plan
+
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/operations/leaderboard-operations-plan)
 
 {release['principle']}
 

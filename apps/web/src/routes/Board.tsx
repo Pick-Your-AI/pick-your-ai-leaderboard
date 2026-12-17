@@ -24,6 +24,18 @@ import { buildSelectedBoard, validatePrototypeView } from "../data/metric-select
 
 const PAGE_SIZE = 25;
 
+/** Name the actual gap: unknown coverage is not evidence of partial history. */
+const coverageGapTitles: Record<Exclude<Board["coverageState"], "complete">, string> = {
+  partial: "Partial history",
+  unknown: "Coverage unknown",
+  unavailable: "Source unavailable",
+};
+const coverageGapReasons: Record<Exclude<Board["coverageState"], "complete">, string> = {
+  partial: "Some repositories in this scope have incomplete source history,",
+  unknown: "At least one repository in this scope does not report how complete its source history is,",
+  unavailable: "At least one source in this scope could not be read,",
+};
+
 function subscribeVisibility(listener: () => void) {
   document.addEventListener("visibilitychange", listener);
   return () => document.removeEventListener("visibilitychange", listener);
@@ -323,9 +335,8 @@ function BoardBody({
       </div>
       <SnapshotNotices view={board.snapshot} />
       {board.coverageState !== "complete" && board.status === "measured" && (
-        <Notice tone="warn" title="Partial history">
-          Some repositories in this scope have incomplete source history, so these values may be low. Missing activity
-          is not counted as zero.
+        <Notice tone="warn" title={coverageGapTitles[board.coverageState]}>
+          {coverageGapReasons[board.coverageState]} so these values may be low. Missing activity is not counted as zero.
         </Notice>
       )}
       {update}

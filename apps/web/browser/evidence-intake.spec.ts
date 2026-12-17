@@ -379,7 +379,8 @@ test("legacy intake, missing consent and already decided receipts prevent a fres
   for (let index = 0; index < 5; index++) {
     await expect(accepts.nth(index)).toHaveJSProperty("disabled", true);
     await decisions.nth(index).focus();
-    await decisions.nth(index).press("ArrowDown");
+    // On macOS use native type-ahead to cycle from Reject to Roll back decision.
+    await decisions.nth(index).press(process.platform === "darwin" ? "r" : "ArrowDown");
     await expect(decisions.nth(index)).toHaveValue("rollback");
   }
   await expect(page.getByText(/Earlier records do not establish consent/)).toBeVisible();
