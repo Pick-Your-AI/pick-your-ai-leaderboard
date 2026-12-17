@@ -36,9 +36,23 @@ class BrowserCiContractTests(unittest.TestCase):
         for setting in (
             "timeout-minutes: 20", "timeout-minutes: 2", "if: always()",
             "retention-days: 7", "include-hidden-files: false",
-            "playwright-report/", "test-results/browser/",
         ):
             self.assertIn(setting, text)
+        self.assertIn(
+            "      - name: Repeat prototype focus and follow-clock regression\n"
+            "        env:\n"
+            "          PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ github.workspace }}/playwright-report-prototype-repeat\n"
+            "        run: npx --no-install playwright test ",
+            text,
+        )
+        self.assertIn(
+            "          path: |\n"
+            "            playwright-report/\n"
+            "            playwright-report-prototype-repeat/\n"
+            "            test-results/browser/\n"
+            "            test-results/browser-prototype-repeat/\n",
+            text,
+        )
 
     def test_commands_use_locked_browser_and_existing_package_scripts(self):
         text = WORKFLOW.read_text(encoding="utf-8")
@@ -52,6 +66,10 @@ class BrowserCiContractTests(unittest.TestCase):
             "npm run build",
             "npm run typecheck",
             "npm run test:browser",
+            "npx --no-install playwright test --config apps/web/playwright.config.ts "
+            "apps/web/browser/public.spec.ts --grep "
+            "'manual prototype snapshot application|automatic prototype follow preserves' "
+            "--repeat-each=5 --output test-results/browser-prototype-repeat",
         ])
         for script in ("build", "typecheck", "test:browser"):
             self.assertIn(script, package["scripts"])
