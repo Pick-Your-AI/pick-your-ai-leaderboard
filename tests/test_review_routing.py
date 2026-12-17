@@ -15,12 +15,24 @@ def rules():
     return result
 
 
-def owner_for(path):
-    owner = None
+def matching_rule(path):
+    """Return the last matching (pattern, owners) pair, as GitHub applies CODEOWNERS."""
+    match = None
     for pattern, owners in rules():
         if pattern == "*" or (pattern.endswith("/") and ("/" + path).startswith(pattern)) or pattern == "/" + path:
-            owner = owners
-    return owner
+            match = (pattern, owners)
+    return match
+
+
+def owner_for(path):
+    match = matching_rule(path)
+    return match[1] if match else None
+
+
+# Paths changed by the ready, non-maintainer metrics PR #598, which GitHub
+# routed to the designated owner "as a code owner" (see docs/review-routing.md).
+OBSERVED_METRICS_PATHS = ["packages/metrics/src/engine.ts", "packages/metrics/test/engine.test.js"]
+OBSERVED_BASE_REVISION = "dffe842e64472f322e65a9e22d3c3781bbc3a98e"
 
 
 class ReviewRoutingTests(unittest.TestCase):
@@ -48,6 +60,28 @@ class ReviewRoutingTests(unittest.TestCase):
         ]:
             with self.subTest(path=path):
                 self.assertEqual(owner_for(path), ["@CompleteDotTech"])
+
+
+    def test_observed_metrics_change_uses_the_metrics_rule_not_the_fallback(self):
+        for path in OBSERVED_METRICS_PATHS:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).exists(), path)
+                self.assertEqual(matching_rule(path), ("/packages/metrics/", ["@CompleteDotTech"]))
+
+    def test_unrouted_path_falls_back_to_the_catch_all(self):
+        self.assertEqual(matching_rule("new/unclassified/file.txt"), ("*", ["@CompleteDotTech"]))
+
+    def test_observed_owner_request_receipt_stays_documented(self):
+        doc = (ROOT / "docs/review-routing.md").read_text()
+        self.assertIn("## Observed owner request", doc)
+        self.assertIn("https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/pull/598", doc)
+        self.assertIn(f"/blob/{OBSERVED_BASE_REVISION}/.github/CODEOWNERS#L8", doc)
+        self.assertIn("/codeowners/errors", doc)
+        self.assertIn('"as a code owner"', doc)
+        for path in OBSERVED_METRICS_PATHS:
+            self.assertIn(f"`{path}`", doc)
+        # The receipt must not overstate what a review request proves.
+        self.assertIn("It does not show an approval", doc)
 
 
 if __name__ == "__main__":

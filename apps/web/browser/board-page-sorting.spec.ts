@@ -73,7 +73,14 @@ test("keyboard sorting conserves API ranks, pinned proof, exact export order and
     );
     await expect(row(page, "a").getByRole("cell").nth(0)).toHaveText("2");
     await expect(row(page, "b").getByRole("cell").nth(0)).toHaveText("1");
-    for (const letter of ["c", "d"]) await expect(row(page, letter).getByRole("cell").nth(0)).toHaveText("3");
+    for (const letter of ["c", "d"]) {
+      // A rank shared on the loaded page shows "=3" and is announced as a tie.
+      const rank = row(page, letter).getByRole("cell").nth(0);
+      await expect(rank.locator('[aria-hidden="true"]')).toHaveText("=3");
+      await expect(rank.locator(".visually-hidden")).toHaveText("Tied 3rd");
+    }
+    await expect(row(page, "b").getByRole("cell").nth(2)).toContainText(/Measured; (complete|partial) coverage/);
+    await expect(table(page)).not.toContainText(/\b(measured|zero|unknown); coverage\b/);
     expect(page.url()).toBe(pageUrl);
     expect(api.calls.filter((url) => url.pathname.endsWith("/boards")).length).toBe(boardReads);
     expect(await page.getByRole("link", { name: "Next cursor page", exact: true }).getAttribute("href")).toBe(nextHref);
