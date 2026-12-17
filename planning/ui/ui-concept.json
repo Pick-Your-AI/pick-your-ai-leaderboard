@@ -10,8 +10,8 @@
     "isolation": "No tools, no MCP servers, safe mode, no Chrome, no skills, plan permission mode and no persisted Claude session. Only the supplied public/source-reviewed context was sent."
   },
   "recommendation": {
-    "proposed_product_name": "PickYour.AI Credits",
-    "name_status": "Dedicated repository Pick-Your-AI/pick-your-ai-leaderboard is selected; PickYour.AI Credits remains a proposed product name requiring the design decision.",
+    "proposed_product_name": "Pick Your AI Credits",
+    "name_status": "Dedicated repository Pick-Your-AI/pick-your-ai-leaderboard is selected; Pick Your AI Credits remains a proposed product name requiring the design decision.",
     "concept": "Credits, with receipts",
     "tagline": "Contributions, with evidence.",
     "visual_direction": "An editorial contribution ledger, with equal-weight departments, precise tabular numbers, hairline rules and clear source proof.",
@@ -1068,7 +1068,7 @@
       {
         "topic": "Repository",
         "original_opus_proposal": "Example repository credits",
-        "adopted": "Proposed pick-your-ai-leaderboard repository, with PickYour.AI Credits as proposed product name"
+        "adopted": "Proposed pick-your-ai-leaderboard repository, with Pick Your AI Credits as proposed product name"
       },
       {
         "topic": "Tagline",
