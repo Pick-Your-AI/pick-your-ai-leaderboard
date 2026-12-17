@@ -3026,6 +3026,9 @@ export interface TriageTransition {
   before: string | null;
   after: string | null;
 }
+// IDs are opaque. Locale collation can tie distinct IDs and make replay depend on input order.
+const compareTriageIds = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+
 /** Explicit policy intervals, not an inferred curation-quality classifier. */
 export function groupTriageTransitions(
   events: readonly TriageTransition[],
@@ -3065,7 +3068,7 @@ export function groupTriageTransitions(
     repeatedStateSuppressed: boolean;
   }> = [];
   for (const bucket of units.values()) {
-    bucket.sort((a, b) => time(a.occurredAt)!.localeCompare(time(b.occurredAt)!) || a.id.localeCompare(b.id));
+    bucket.sort((a, b) => Date.parse(a.occurredAt!) - Date.parse(b.occurredAt!) || compareTriageIds(a.id, b.id));
     const groups: TriageTransition[][] = [];
     for (const event of bucket) {
       const last = groups.at(-1);
@@ -3113,12 +3116,12 @@ export function groupTriageTransitions(
   }
   return {
     policyVersion: policy.version,
-    sessions: sessions.sort((a, b) => a.id.localeCompare(b.id)),
+    sessions: sessions.sort((a, b) => compareTriageIds(a.id, b.id)),
     unknownEventIds: unknown.sort(),
     rawActions: byId.size,
     distinctArtifacts: artifacts.size,
     actorSummaries: [...byActor]
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([left], [right]) => compareTriageIds(left, right))
       .map(([actorId, summary]) => ({
         actorId,
         rawActions: summary.rawActions,
