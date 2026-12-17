@@ -712,6 +712,37 @@ test("rank movement indexes large prior cohorts and preserves first-match duplic
   }
 });
 
+test("movement requires both observation cutoffs to cover even identical event windows", () => {
+  const unavailable = [{ actorId: "a", state: "unavailable", delta: null, reason: "different_scope_or_window" }];
+  for (const window of [{}, { period: "custom" }, resolveMetricWindow("30d", to)]) {
+    const exact = board([fact("a")], {}, window);
+    const short = { ...exact, cutoff: "2026-10-31T23:59:59.999Z" };
+    assert.deepEqual(compareRankMovement(short, exact), unavailable);
+    assert.deepEqual(compareRankMovement(exact, short), unavailable);
+    assert.deepEqual(compareRankMovement(exact, exact), [{ actorId: "a", state: "comparable", delta: 0, reason: null }]);
+  }
+});
+
+test("movement compares UTC instants while preserving fixed and calendar window boundaries", () => {
+  const facts = [fact("a")];
+  const comparable = [{ actorId: "a", state: "comparable", delta: 0, reason: null }];
+  const start = "2026-10-01T00:00:00.000Z";
+  for (const window of [{}, { period: "custom" }]) {
+    const before = board(facts, {}, window);
+    const after = board(facts, {}, { ...window, from: start, to: "2026-11-01T00:00:00.0Z" });
+    assert.deepEqual(compareRankMovement(before, after), comparable);
+    for (const change of [{ from: "2026-10-01T00:00:00.001Z" }, { to: "2026-10-31T23:59:59.999Z" }]) {
+      const different = board(facts, {}, { ...window, ...change });
+      assert.equal(compareRankMovement(before, different)[0].reason, "different_scope_or_window");
+    }
+  }
+  const before = board(facts, {}, { period: "month", to: "2026-10-20T00:00:00Z" });
+  const after = board(facts, {}, { period: "month", from: start, to: "2026-10-25T00:00:00Z" });
+  assert.deepEqual(compareRankMovement(before, after), comparable);
+  const earlier = board([], {}, resolveMetricWindow("month", "2026-09-20T00:00:00Z"));
+  assert.equal(compareRankMovement(earlier, after)[0].reason, "different_scope_or_window");
+});
+
 test("named movement uses event-window end separately from a later observation cutoff", () => {
   const firstEnd = "2026-11-01T00:00:00.000Z", nextEnd = "2026-11-02T00:00:00.000Z";
   const oldFacts = [fact("a"), fact("b", { actorId: "b" })];
