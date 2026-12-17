@@ -1,5 +1,7 @@
 # Deploying `leaderboard.pickyour.ai` (Static Frontend on GoDaddy)
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/operations/leaderboard-deployment)
+
 Static web hosting and zero-downtime SSH/rsync release runbook for the Pick Your AI Leaderboard frontend at **`https://leaderboard.pickyour.ai`**.
 
 > [!NOTE]
