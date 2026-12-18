@@ -55,6 +55,11 @@ jobs:
       - name: Build production workspaces
         env:
           PYAI_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+          VITE_PUBLIC_API_BASE: /api/v1
+          VITE_PUBLIC_CONTROLS_BASE: /controls
+          VITE_UI_MODE: api
+          # Keep 0 until launch acceptance (#131) approves search engine indexing.
+          VITE_ALLOW_INDEXING: "0"
         run: npm run build
       - name: Prepare web files and exact build provenance
         run: |
@@ -93,8 +98,14 @@ jobs:
               raise SystemExit("Web build .htaccess does not match deploy/.htaccess")
 
           version = json.loads(by_name["version.json"].read_text(encoding="utf-8"))
-          if version.get("app") != "pick-your-ai-leaderboard" or version.get("commit") != os.environ["SOURCE_SHA"]:
-              raise SystemExit("Web build version.json does not match checked source commit")
+          if (
+              version.get("app") != "pick-your-ai-leaderboard"
+              or version.get("commit") != os.environ["SOURCE_SHA"]
+              or version.get("apiBase") != "/api/v1"
+              or version.get("controlsEnabled") is not True
+              or version.get("indexingAllowed") is not False
+          ):
+              raise SystemExit("Web build version.json does not match checked production release contract")
 
           output = Path(os.environ["RUNNER_TEMP"]) / "site-build"
           output.mkdir()
