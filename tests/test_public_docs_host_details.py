@@ -10,6 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_HOME_NAMES = frozenset({"runner"})
 IPV4_PATTERN = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.]*\d)")
 HOME_PATH_PATTERN = re.compile(r"/home/([A-Za-z0-9._-]+)")
+VERSION_TOKEN_PREFIX = re.compile(
+    r"(?:Chrome|Chromium|CriOS|Firefox|FxiOS|Safari|AppleWebKit|Version|Edg|EdgA|OPR|Mozilla)/$"
+)
 
 
 def is_publishable_ipv4(octets: tuple[int, int, int, int]) -> bool:
@@ -41,9 +44,9 @@ def find_host_details(text: str) -> list[str]:
             )
             if any(octet > 255 for octet in octets):
                 continue
-            # Ignore dotted version tokens directly following a word/slash (e.g. Chrome/156.0.0.0).
+            # Ignore dotted version tokens directly following a known browser/version prefix (e.g. Chrome/156.0.0.0).
             at = match.start()
-            if at >= 2 and line[at - 1] == "/" and line[at - 2].isalpha():
+            if VERSION_TOKEN_PREFIX.search(line[:at]):
                 continue
             if not is_publishable_ipv4(octets):
                 problems.append(f"line {line_no}: non-publishable IPv4 address")
@@ -72,6 +75,10 @@ class PublicDocsHostDetailsTests(unittest.TestCase):
         ip_problems = find_host_details(ip_fixture)
         self.assertEqual(ip_problems, ["line 1: non-publishable IPv4 address"])
         self.assertNotIn("198.18.0.42", "\n".join(ip_problems))
+        self.assertEqual(
+            find_host_details("see https://example.com/198.18.0.42/status"),
+            ["line 1: non-publishable IPv4 address"],
+        )
 
         path_fixture = "root `/home/synthetic_acct_99/public_html`"
         path_problems = find_host_details(path_fixture)
