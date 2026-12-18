@@ -15,7 +15,7 @@ Browser (https://leaderboard.pickyour.ai)
   ▼
 Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
   │
-  ├── /* (static SPA & metadata) ──► GoDaddy cPanel Origin (107.180.118.46)
+  ├── /* (static SPA & metadata) ──► GoDaddy cPanel Origin (<origin-ip>)
   │                                  ~/public_html/leaderboard.pickyour.ai/
   │                                  (index.html, .htaccess, version.json,
   │                                   program-directory.json, hashed /assets/*)
@@ -27,7 +27,7 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
 
 ### Origin constraints & isolation
 
-- **No Node.js runtime on GoDaddy:** The shared cPanel host (`ofufzq652wn5` @ `107.180.118.46`) runs Apache (`mod_rewrite`, `mod_headers`, `mod_expires`, `mod_deflate`) with PHP/Python and CloudLinux CageFS (no `/dev/fd` process substitution). It serves **only** the built static SPA (`apps/web/dist`).
+- **No Node.js runtime on GoDaddy:** The shared cPanel host (`<cpanel-ssh-user>` @ `<origin-ip>`) runs Apache (`mod_rewrite`, `mod_headers`, `mod_expires`, `mod_deflate`) with PHP/Python and CloudLinux CageFS (no `/dev/fd` process substitution). It serves **only** the built static SPA (`apps/web/dist`).
 - **Strict docroot & release isolation:** `scripts/deploy/remote-release.sh` is hard-railed to `leaderboard.pickyour.ai` and refuses to touch any sibling site hosted on the same GoDaddy account:
 
 | Site | Live Docroot | Release History |
@@ -46,12 +46,12 @@ Cloudflare Edge (zone: pickyour.ai · SSL: Full (strict))
 
 ### 1. GoDaddy cPanel (origin docroot + AutoSSL)
 
-In GoDaddy cPanel (`ofufzq652wn5` @ `107.180.118.46`):
+In GoDaddy cPanel (`<cpanel-ssh-user>` @ `<origin-ip>`):
 
 1. Open **Domains → Create A New Domain**.
 2. Set the domain name to **`leaderboard.pickyour.ai`**.
-3. **Uncheck "Share document root"** and set the document root under the `ofufzq652wn5` cPanel home directory (`$HOME`) to:
-   `public_html/leaderboard.pickyour.ai` (full path `$HOME/public_html/leaderboard.pickyour.ai`, i.e., `~/public_html/leaderboard.pickyour.ai` for SSH user `ofufzq652wn5`).
+3. **Uncheck "Share document root"** and set the document root under the `<cpanel-ssh-user>` cPanel home directory (`$HOME`) to:
+   `public_html/leaderboard.pickyour.ai` (full path `$HOME/public_html/leaderboard.pickyour.ai`, i.e., `~/public_html/leaderboard.pickyour.ai` for SSH user `<cpanel-ssh-user>`).
 4. Confirm the directory exists and has `755` (`drwxr-xr-x`) permissions over SSH:
    ```sh
    chmod 755 ~/public_html/leaderboard.pickyour.ai
@@ -67,13 +67,13 @@ Create a proxied `A` record for `leaderboard` in Cloudflare (`pickyour.ai` zone,
 
 | Name | Type | Content | Proxy |
 | --- | --- | --- | --- |
-| `leaderboard` | `A` | `107.180.118.46` | Proxied (orange cloud) |
+| `leaderboard` | `A` | `<origin-ip>` | Proxied (orange cloud) |
 
 With the workspace `cf` CLI (authenticated via `cf auth login` or a scoped `CLOUDFLARE_API_TOKEN`):
 
 ```sh
 .codex/cloudflare-cli/cf dns records create -z pickyour.ai \
-  --body '{"type":"A","name":"leaderboard","content":"107.180.118.46","proxied":true}'
+  --body '{"type":"A","name":"leaderboard","content":"<origin-ip>","proxied":true}'
 ```
 
 Cloudflare Universal SSL covers `*.pickyour.ai`. Leave zone SSL mode on **Full (strict)**. If you also want `https://www.leaderboard.pickyour.ai` to redirect at the edge, ensure a certificate/record covers `www.leaderboard.pickyour.ai`; `deploy/.htaccess` redirects `www.leaderboard.pickyour.ai` → `https://leaderboard.pickyour.ai` (`301`) on the origin as well.
@@ -89,8 +89,8 @@ In `Pick-Your-AI/pick-your-ai-leaderboard` → **Settings → Environments → `
 
 | Name | Purpose |
 | --- | --- |
-| `GODADDY_SSH_PRIVATE_KEY` | Deploy SSH private key authorized for `ofufzq652wn5@107.180.118.46` |
-| `GODADDY_SSH_KNOWN_HOSTS` | Pinned `known_hosts` entries for `107.180.118.46` |
+| `GODADDY_SSH_PRIVATE_KEY` | Deploy SSH private key authorized for `<cpanel-ssh-user>@<origin-ip>` |
+| `GODADDY_SSH_KNOWN_HOSTS` | Pinned `known_hosts` entries for `<origin-ip>` |
 | `CF_ACCESS_CLIENT_ID` | _(Optional)_ Cloudflare Access Service Token Client ID if pre-launch Access gating is enabled |
 | `CF_ACCESS_CLIENT_SECRET` | _(Optional)_ Cloudflare Access Service Token Client Secret if pre-launch Access gating is enabled |
 
@@ -99,9 +99,9 @@ In `Pick-Your-AI/pick-your-ai-leaderboard` → **Settings → Environments → `
 | Name | Value |
 | --- | --- |
 | `PRODUCTION_URL` | `https://leaderboard.pickyour.ai` |
-| `GODADDY_HOST` | `107.180.118.46` |
+| `GODADDY_HOST` | `<origin-ip>` |
 | `GODADDY_PORT` | `22` |
-| `GODADDY_USERNAME` | `ofufzq652wn5` |
+| `GODADDY_USERNAME` | `<cpanel-ssh-user>` |
 
 #### Repository variable (repository level, not inside `production`)
 
