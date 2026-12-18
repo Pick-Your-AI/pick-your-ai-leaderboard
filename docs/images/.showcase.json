@@ -3,7 +3,7 @@
  "evidence": {
   "config_sha256": "300b5450ece5975a6c6b35a7550fd3e8921fad5cd5d31a727fdd69af2f4db4e1",
   "inputs": {
-   "description": "Public contributor recognition for Pick Your AI: leaderboard delivery plan, metric definitions, evidence and governance.",
+   "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
    "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
    "language": "JavaScript",
    "license": "MIT",
@@ -14,6 +14,8 @@
     "community",
     "contributors",
     "github-api",
+    "infrastructure",
+    "javascript",
     "leaderboard",
     "metrics",
     "open-source",
@@ -23,12 +25,7 @@
    "type": "infrastructure",
    "visibility": "public"
   },
-  "missing": [
-   "generation:docs/images/banner.png",
-   "generation:docs/images/card.svg",
-   "staged:docs/images/banner.png",
-   "staged:docs/images/card.svg"
-  ],
+  "missing": [],
   "outputs": {
    "README.md": {
     "sha256": "e2178116230c964bdb7cadd2403e599df74146c8fc00cc7141f53279d085ac89"
@@ -44,9 +41,9 @@
   "scope": "recorded-outputs",
   "version": 1
  },
- "fingerprint": "331a6df6ee57bd1f06a70ba531f3e45def27905c870754d3b7081541fa7bb511",
+ "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
  "inputs": {
-  "description": "Public contributor recognition for Pick Your AI: leaderboard delivery plan, metric definitions, evidence and governance.",
+  "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
   "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
   "language": "JavaScript",
   "license": "MIT",
@@ -57,6 +54,8 @@
    "community",
    "contributors",
    "github-api",
+   "infrastructure",
+   "javascript",
    "leaderboard",
    "metrics",
    "open-source",
@@ -115,7 +114,7 @@
      "text": "MIT"
     }
    ],
-   "fingerprint": "9b784a25b2084ee126cb36d11cc8ff92699bfc14df056dff320cda8253e6988b",
+   "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
    "icon_source": "override",
    "px": [
     2560,
@@ -123,32 +122,22 @@
    ],
    "repository_id": 1422874501,
    "scale": 2,
-   "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f",
-   "staged_description": {
-    "live_description_sha256": "5b745394e2d8ede83a038e664da9189f83822f0fc5a749afdaf10a9f4425635b",
-    "sha256": "91edf104d6ea542ace97f7cf05b6ab9f415c554da03be339523311b1981ccae4",
-    "text": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics."
-   }
+   "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f"
   },
   "card.svg": {
    "bytes": 25821,
-   "fingerprint": "9b784a25b2084ee126cb36d11cc8ff92699bfc14df056dff320cda8253e6988b",
+   "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
    "repository_id": 1422874501,
-   "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee",
-   "staged_description": {
-    "live_description_sha256": "5b745394e2d8ede83a038e664da9189f83822f0fc5a749afdaf10a9f4425635b",
-    "sha256": "91edf104d6ea542ace97f7cf05b6ab9f415c554da03be339523311b1981ccae4",
-    "text": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics."
-   }
+   "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee"
   }
  },
  "provenance": {
-  "fingerprint": "331a6df6ee57bd1f06a70ba531f3e45def27905c870754d3b7081541fa7bb511",
+  "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
   "first_run_at": "2026-12-18T02:05:42Z",
-  "last_changed_at": "2026-12-18T02:05:42Z",
-  "last_run_at": "2026-12-18T02:05:42Z",
+  "last_changed_at": "2026-12-18T20:20:53Z",
+  "last_run_at": "2026-12-18T20:20:53Z",
   "publisher": "CompleteTech LLC",
-  "run_count": 1,
+  "run_count": 2,
   "skill": "github-showcase-skill",
   "skill_url": "https://github.com/CompleteTech-Skills/github-showcase-skill",
   "skill_version": "1.0.0",
