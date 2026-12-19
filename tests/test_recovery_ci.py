@@ -1,5 +1,7 @@
 from pathlib import Path
 import re
+import subprocess
+from textwrap import dedent
 import unittest
 
 
@@ -34,6 +36,7 @@ class RecoveryCiContractTests(unittest.TestCase):
         )
         for setting in (
             'docker run --detach --name "$RECOVERY_TEST_CONTAINER"',
+            "--pull=never",
             "--network none --memory 512m --cpus 1",
             "--tmpfs /var/lib/postgresql/data:rw,size=256m",
             "--env POSTGRES_USER=leaderboard",
@@ -53,6 +56,48 @@ class RecoveryCiContractTests(unittest.TestCase):
         drill = (ROOT / "infra/recovery/test/postgres.test.mjs").read_text(encoding="utf-8")
         self.assertIn('const container = process.env.RECOVERY_TEST_CONTAINER;', drill)
         self.assertIn('assert.match(container, /^leaderboard-task-[a-zA-Z0-9-]+$/);', drill)
+
+    def test_only_image_pull_retries_before_a_single_container_start(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        step = text.split("- name: Start a dedicated synthetic PostgreSQL container\n", 1)[1]
+        startup = dedent(step.split("run: |\n", 1)[1].split("      - name:", 1)[0])
+        # Exercise the workflow's Bash control flow with no external commands on PATH.
+        stubs = dedent("""
+            PATH=/dev/null
+            RECOVERY_TEST_CONTAINER=leaderboard-task-recovery-test
+            failures=$1
+            start_status=$2
+            cached=$3
+            pulls=0
+            sleep() { echo "sleep $1"; }
+            docker() {
+              case "$1" in
+                image) [[ "$*" == "image inspect postgres:17-alpine" && "$cached" == "yes" ]] ;;
+                pull) echo "$*"; (( ++pulls > failures )) ;;
+                run) echo "run ${!#}"; return "$start_status" ;;
+                exec) echo ready ;;
+                *) return 99 ;;
+              esac
+            }
+        """)
+        pull = "pull postgres:17-alpine"
+        start = "run postgres:17-alpine"
+        for cached, failures, start_status, expected_status, calls in (
+            ("yes", 0, 0, 0, [start, "ready"]),
+            ("no", 0, 0, 0, [pull, start, "ready"]),
+            ("no", 1, 0, 0, [pull, "sleep 2", pull, start, "ready"]),
+            ("no", 2, 0, 0, [pull, "sleep 2", pull, "sleep 4", pull, start, "ready"]),
+            ("no", 3, 0, 1, [pull, "sleep 2", pull, "sleep 4", pull]),
+            ("no", 0, 125, 125, [pull, start]),
+        ):
+            with self.subTest(cached=cached, failures=failures, start_status=start_status):
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-s", "--",
+                     str(failures), str(start_status), cached],
+                    input=(stubs + startup).encode(), capture_output=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, expected_status, result.stderr)
+                self.assertEqual(result.stdout.decode().splitlines(), calls)
 
     def test_existing_drill_cannot_silently_skip_or_hide_failure(self):
         text = WORKFLOW.read_text(encoding="utf-8")
