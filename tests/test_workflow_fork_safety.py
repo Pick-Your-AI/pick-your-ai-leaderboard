@@ -71,11 +71,17 @@ SAFE_CHECKOUT_EXPRESSION = re.compile(
     r"\$\{\{\s*github\.(?:sha|ref|event\.workflow_run\.head_sha)\s*\}\}", re.I,
 )
 SECRET_REFERENCE = re.compile(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", re.I)
+# Computed access is rejected because this audit cannot establish its target.
+UNTRUSTED_SCRIPT_CONTEXT = re.compile(
+    r"\binputs\s*(?:\.|\[)|\bgithub\s*(?:\[|\.\s*(?:head_ref\b|"
+    r"event\s*(?:\[|\.\s*(?:pull_request|issue|comment|review)\b|"
+    r"\.\s*workflow_run\s*(?:\[|\.\s*head_))))", re.I,
+)
 # GitHub-hosted runner labels; anything else (self-hosted, groups, custom or
 # larger-runner labels, expressions) is unreviewed and rejected for PR code.
 HOSTED_RUNNER = re.compile(
     r"ubuntu-(?:latest|\d{2}\.\d{2}(?:-arm)?)|windows-(?:latest|\d{4}|11-arm)"
-    r"|macos-(?:latest|\d+(?:-(?:intel|large|xlarge))?)",
+    r"|macos-(?:latest|\d+(?:-intel)?)",
     re.I,
 )
 TOP_KEYS = {"name", "run-name", "on", "permissions", "env", "defaults", "concurrency", "jobs"}
@@ -202,6 +208,28 @@ def unsupported(text):
     entries = _marked_structure(text)
     for line in _trigger_scan(text)[1]:
         problems.append(f"unsupported workflow syntax: {line} (unrecognized trigger entry)")
+    # Sequence items each introduce a fresh mapping at their effective indent.
+    frames = []
+    for indent, line, is_condition in entries:
+        if is_condition:
+            continue
+        prefix = re.match(r"(?:-\s+)+", line)
+        body = line[prefix.end():] if prefix else line
+        match = KEY_VALUE.match(body)
+        if prefix:
+            while frames and frames[-1][0] >= indent:
+                frames.pop()
+        key_indent = indent + (prefix.end() if prefix else 0)
+        while frames and frames[-1][0] > key_indent:
+            frames.pop()
+        if not match:
+            continue
+        if not frames or frames[-1][0] < key_indent:
+            frames.append((key_indent, set()))
+        key = match.group(1)
+        if key in frames[-1][1]:
+            problems.append(f"unsupported workflow syntax: duplicate key {key}")
+        frames[-1][1].add(key)
     for position, (indent, line, is_condition) in enumerate(entries):
         if is_condition:
             continue  # continuation text of a multi-line scalar
@@ -255,7 +283,7 @@ def unsupported(text):
             problems.append(context + " (complex or merge key)")
         elif value.startswith(("&", "*", "!")) or (
             value.startswith("[")
-            and any(item.strip().startswith(("&", "*", "!")) for item in value[1:].rstrip("]").split(","))
+            and any(item.strip().startswith(("&", "*", "!")) for item in _flow_items(value[1:].rstrip("]")))
         ):
             # Indicators only mean anchor/alias/tag where a value starts; `a *b`
             # inside a plain scalar (a step name, a glob) is ordinary text.
@@ -705,18 +733,19 @@ def _runner_problem(body, indent):
 def _permission_problems(text):
     problems = []
     entries = structure(text)
-    top = 0
-    for index, (indent, line) in enumerate(entries):
-        match = re.fullmatch(r"permissions:\s*(.*)", line)
-        if not match:
-            continue
-        top += indent == 0
-        value = match.group(1)
+    scopes = [(entries, i) for i, (indent, line) in enumerate(entries)
+              if indent == 0 and re.fullmatch(r"permissions:\s*(.*)", line)]
+    top = len(scopes)
+    for _, indent, body in jobs(text):
+        scopes.extend((body, i) for i, (child_indent, line) in enumerate(body)
+                      if child_indent == indent and re.fullmatch(r"permissions:\s*(.*)", line))
+    for scope, index in scopes:
+        value = re.fullmatch(r"permissions:\s*(.*)", scope[index][1]).group(1)
         if value:
             if value.strip("'\"") not in ("{}", "read-all", "none"):
                 problems.append(f"permissions grant more than read: {value}")
             continue
-        for _, child in _block(entries, index):
+        for _, child in _block(scope, index):
             if not re.fullmatch(r"[a-z-]+:\s*['\"]?(?:read|none)['\"]?", child):
                 problems.append(f"permissions grant more than read: {child}")
     if top != 1:
@@ -838,6 +867,28 @@ def audit(text, reachable=None):
         if SECRET_REFERENCE.search(re.sub(r"'[^']*'", "''", expression)):
             problems.append("references a secret other than GITHUB_TOKEN")
             break
+    # Script expressions are substituted before the shell or action sees them.
+    # Env mappings are deliberately outside this check. Join continuation lines
+    # so an expression split across a block scalar cannot evade the sweep.
+    scripts, current = [], None
+    for _, line, in_body in entries:
+        if in_body is True or in_body == "cond":
+            if current is not None:
+                current.append(line)
+            continue
+        if current is not None:
+            scripts.append("\n".join(current))
+            current = None
+        if re.match(r"(?:-\s+)*(?:run|script):\s*", line):
+            current = [_expression_line(line, False)]
+    if current is not None:
+        scripts.append("\n".join(current))
+    for script in scripts:
+        for expression in _expressions(script):
+            unquoted = re.sub(r"'(?:[^']|'')*'", "''", expression)
+            if UNTRUSTED_SCRIPT_CONTEXT.search(unquoted):
+                problems.append("untrusted context interpolated into run/script")
+                break
     for name, indent, body in jobs(text):
         job_call = _property(body, indent, "uses")
         if job_call is not None and not LOCAL_WORKFLOW.fullmatch(job_call.strip("'\"")):
@@ -2198,6 +2249,70 @@ class WorkflowForkSafetyTests(unittest.TestCase):
             for label, template in templates.items():
                 with self.subTest(positive=expression, location=label):
                     self.assertEqual(audit(GOOD + template % scalar), [])
+
+    def test_reviewed_script_interpolation_is_rejected(self):
+        texts = self.texts()
+        cases = (
+            "      - run: echo ${{ github.head_ref }}\n",
+            "      - run: echo ${{ github.event.pull_request.title }}\n",
+            "      - run: |\n          echo ${{ github.event.issue.body }}\n",
+            "      - run: |\n          echo ${{ format('{0}',\n            github.head_ref) }}\n",
+            "      - run: echo ${{ inputs.title }}\n",
+            "      - run: echo ${{ github.event.workflow_run.head_branch }}\n",
+            "      - run: echo ${{ github['event']['comment']['body'] }}\n",
+            "      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: console.log('${{ github.event.review.body }}')\n",
+        )
+        for step in cases:
+            for name, text in (("fixture.yml", GOOD), ("browser-ci.yml", texts["browser-ci.yml"])):
+                changed = text + step
+                self.assertTrue(any("untrusted context" in p for p in audit(changed)), step)
+                self.assertTrue(any("untrusted context" in p for p in audit_all({**texts, name: changed})[name]), step)
+        safe = "      - run: echo \"$TITLE\"\n        env:\n          TITLE: ${{ github.event.pull_request.title }}\n"
+        self.assertEqual(audit(GOOD + safe), [])
+        self.assertEqual(audit(GOOD + "      - run: echo ${{ github.sha }}\n"), [])
+
+    def test_duplicate_mapping_keys_fail_closed(self):
+        fixtures = (
+            GOOD.replace("    runs-on: ubuntu-latest", "    runs-on: ubuntu-latest\n    runs-on: [self-hosted, linux]"),
+            GOOD.replace("          persist-credentials: false", "          persist-credentials: false\n        with:\n          persist-credentials: true"),
+            RUN_GOOD.replace("    runs-on:", "    if: true\n    runs-on:", 1),
+            GOOD.replace("permissions:\n", "on: pull_request_target\n\npermissions:\n", 1),
+            GOOD.replace("  pull_request:", "  pull_request:\n  pull_request:", 1),
+        )
+        for text in fixtures:
+            self.assertTrue(any("duplicate key" in p for p in audit(text)), text)
+            self.assertTrue(any("duplicate key" in p for p in audit_all({"fixture.yml": text})["fixture.yml"]), text)
+        self.assertEqual(audit(GOOD + "      - run: echo one\n      - run: echo two\n"), [])
+
+    def test_larger_macos_runners_are_not_allowed(self):
+        texts = self.texts()
+        for label in ("macos-15-large", "macos-15-xlarge"):
+            for name, text in (("fixture.yml", GOOD), ("browser-ci.yml", texts["browser-ci.yml"])):
+                changed = text.replace("runs-on: ubuntu-latest", "runs-on: " + label, 1)
+                self.assertNotEqual(changed, text)
+                self.assertTrue(any("runner" in p for p in audit(changed)))
+                self.assertTrue(any("runner" in p for p in audit_all({**texts, name: changed})[name]))
+        self.assertEqual(audit(GOOD.replace("ubuntu-latest", "macos-15-intel")), [])
+
+    def test_permissions_only_apply_at_workflow_and_job_scope(self):
+        step = "      - run: echo ok\n        env:\n          permissions: audit\n"
+        self.assertEqual(audit(GOOD + step), [])
+        self.assertTrue(any("permissions grant" in p for p in audit(GOOD.replace(
+            "    runs-on:", "    permissions: write-all\n    runs-on:", 1))))
+        self.assertTrue(any("permissions grant" in p for p in audit(GOOD.replace("contents: read", "contents: write"))))
+
+    def test_quoted_comma_and_anchor_character_in_workflow_names(self):
+        name = "Runtime scaffold checks, & reports"
+        trigger = "  push:\n    branches: [main]"
+        variants = (
+            "  workflow_run:\n    workflows: ['" + name + "']\n    types: [completed]\n    branches: [main]",
+            "  workflow_run:\n    workflows:\n      - '" + name + "'\n    types: [completed]\n    branches: [main]",
+        )
+        for variant in variants:
+            follower = DEPLOY.replace("name: Deploy", "name: Follow").replace(trigger, variant)
+            self.assertEqual(run_sources(follower), [name])
+            self.assertEqual(audit_all({"source.yml": DEPLOY.replace("name: Deploy", "name: " + name), "follow.yml": follower})["follow.yml"], [])
+        self.assertTrue(any("anchor" in p for p in unsupported(GOOD.replace("branches: [main]", "branches: [main, &anchor value]"))))
 
     def test_real_workflows_fail_when_deliberately_broken_in_memory(self):
         """Mutate the real files in memory only; nothing on disk changes."""
