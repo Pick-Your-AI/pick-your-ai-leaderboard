@@ -32,8 +32,9 @@ permissions must be triggered only by push to main (or another trigger no pull
 request can start) and must NOT be a workflow_run follower of a PR-triggered
 workflow or a callee of one. A workflow_run follower of a PR workflow stays
 PR-reachable, and therefore strict, even when its job guards look correct: the
-guards are textual, and the followed run may carry fork code. Split deployment
-into its own push-triggered workflow instead of relaxing this audit.
+guards are textual, and the followed run may carry fork code. For the two-hop
+site deployment, verify the entire successful main-push artifact handoff and
+manual dispatch guards before applying only the universal deployment rules.
 """
 from pathlib import Path
 import re
@@ -753,6 +754,85 @@ def _permission_problems(text):
     return problems
 
 
+# Pin both the reusable workflow and the kit it checks out. Its workflow_call
+# contract is read-only, has no secrets and takes only these two static inputs.
+BRAND_SHA = "4b841929631bec7aab19488b35b04468fbe83c32"
+BRAND_WORKFLOW = "Pick-Your-AI/pick-your-ai-brand-kit/.github/workflows/brand-check.yml"
+
+
+def _pinned_brand_check(name, indent, body):
+    return name == "brand-check" and body == [
+        (indent, f"uses: {BRAND_WORKFLOW}@{BRAND_SHA}"),
+        (indent, "with:"),
+        (indent + 2, "mode: warn"),
+        (indent + 2, f"kit-ref: {BRAND_SHA}"),
+    ]
+
+
+def _checked_site_handoff(texts):
+    """Prove the single two-hop deployment boundary, never a generic chain.
+
+    prepare-site itself stays under the strict PR audit. It can produce an
+    artifact only for a successful main push to this repository. A skipped
+    prepare job cannot supply the artifact selected by run ID. Keep the
+    downstream guards exact, including the separate manual rollback path.
+    test_deploy_static checks artifact provenance and deployment behavior.
+    """
+    runtime = "Runtime scaffold checks"
+    prepare = "Prepare checked site build"
+    for source, key in [(runtime, "runtime-ci.yml"), (prepare, "prepare-site.yml")]:
+        if [k for k, v in texts.items() if workflow_name(v, k).lower() == source.lower()] != [key]:
+            return False
+
+    def completed(source):
+        return [(4, f"workflows: [{source}]"), (4, "types: [completed]"), (4, "branches: [main]")]
+
+    build = texts["prepare-site.yml"]
+    if trigger_blocks(build) != {"workflow_run": completed(runtime)} or audit(build, reachable=True):
+        return False
+    builders = list(jobs(build))
+    if len(builders) != 1 or builders[0][0] != "prepare":
+        return False
+    _, indent, body = builders[0]
+    terms, error = condition_terms(_property(body, indent, "if") or "")
+    if error or set(terms) != {
+        *WORKFLOW_RUN_GUARDS,
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.path == '.github/workflows/runtime-ci.yml'",
+    }:
+        return False
+
+    deploy = texts["deploy-static.yml"]
+    events = trigger_blocks(deploy)
+    if set(events) != {"workflow_run", "workflow_dispatch"} or events["workflow_run"] != completed(prepare):
+        return False
+    actor = "contains(format(',{0},', vars.DEPLOY_DISPATCHERS), format(',{0},', github.triggering_actor))"
+    select = (
+        ">- github.ref == 'refs/heads/main' && github.actor == github.triggering_actor && "
+        "((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && "
+        "github.event.workflow_run.event == 'workflow_run' && "
+        "github.event.workflow_run.path == '.github/workflows/prepare-site.yml' && "
+        "github.event.workflow_run.head_branch == 'main' && "
+        "github.event.workflow_run.head_repository.full_name == github.repository) || "
+        f"(github.event_name == 'workflow_dispatch' && !inputs.rollback_to && {actor}))"
+    )
+    rollback = (
+        ">- github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && "
+        f"inputs.rollback_to != '' && github.actor == github.triggering_actor && {actor}"
+    )
+    gates = [(job, _property(b, i, "needs"), _property(b, i, "if")) for job, i, b in jobs(deploy)]
+    return gates == [
+        ("select-build", None, select),
+        ("deploy-static", "select-build", "needs.select-build.result == 'success' && github.ref == 'refs/heads/main'"),
+        ("rollback-static", None, rollback),
+    ] and all(line in deploy.splitlines() for line in (
+        "          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}",
+        '            run_id="$TRIGGER_RUN_ID"',
+        '            echo "prepare_run_id=$run_id"',
+        "          run-id: ${{ needs.select-build.outputs.prepare_run_id }}",
+    ))
+
+
 def audit(text, reachable=None):
     """Return fork-PR safety violations for one workflow's text.
 
@@ -891,7 +971,8 @@ def audit(text, reachable=None):
                 break
     for name, indent, body in jobs(text):
         job_call = _property(body, indent, "uses")
-        if job_call is not None and not LOCAL_WORKFLOW.fullmatch(job_call.strip("'\"")):
+        if (job_call is not None and not LOCAL_WORKFLOW.fullmatch(job_call.strip("'\""))
+                and not _pinned_brand_check(name, indent, body)):
             # A pinned external reusable workflow still executes source outside
             # this repository's audit. No reviewed callee means no PR safety proof.
             problems.append(f"job {name} calls unverified external reusable workflow: {job_call}")
@@ -921,7 +1002,8 @@ def audit_all(texts):
     known = {Path(key).name for key in texts}
     result = {}
     for key, text in texts.items():
-        result[key] = audit(text, key in reach)
+        strict = key in reach and not (key == "deploy-static.yml" and _checked_site_handoff(texts))
+        result[key] = audit(text, strict)
         if key in reach:
             for target in local_calls(text):
                 if target not in known:
@@ -1201,6 +1283,47 @@ class WorkflowForkSafetyTests(unittest.TestCase):
         problems = audit(reachable)
         for expected in ("permissions", "secret other than GITHUB_TOKEN", "deployment environment"):
             self.assertTrue(any(expected in problem for problem in problems), (expected, problems))
+
+    def test_brand_check_requires_matching_immutable_refs_and_no_extra_inputs(self):
+        brand = self.texts()["brand-check.yml"]
+        self.assertEqual(audit(brand), [])
+        for changed in (
+            brand.replace("@" + BRAND_SHA, "@v1"),
+            brand.replace("kit-ref: " + BRAND_SHA, "kit-ref: v1"),
+            brand.replace(BRAND_SHA, "b" * 40),
+            brand + "      path: other\n",
+            brand + "    secrets: inherit\n",
+        ):
+            self.assertNotEqual(changed, brand)
+            self.assertTrue(audit(changed))
+
+    def test_site_deployment_requires_the_complete_main_push_handoff(self):
+        texts = self.texts()
+        deploy = "deploy-static.yml"
+        prepare = "prepare-site.yml"
+        self.assertIn(prepare, pr_reachable(texts))
+        self.assertTrue(audit(texts[deploy]))  # no proof from the downstream file alone
+        self.assertEqual(audit_all(texts)[deploy], [])
+        for filename, before, after in (
+            (prepare, ".github/workflows/runtime-ci.yml", "other.yml"),
+            (prepare, "event == 'push'", "event == 'pull_request'"),
+            (prepare, "branches: [main]", "branches: [topic]"),
+            (prepare, "conclusion == 'success'", "conclusion != 'failure'"),
+            (deploy, ".github/workflows/prepare-site.yml", "other.yml"),
+            (deploy, "needs: select-build", "needs: other"),
+            (deploy, "needs.select-build.result == 'success'", "always()"),
+            (deploy, "github.event_name == 'workflow_dispatch'", "true"),
+            (deploy, 'run_id="$TRIGGER_RUN_ID"', "run_id=123"),
+            (deploy, "  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:"),
+        ):
+            with self.subTest(workflow=filename, guard=before):
+                changed = texts[filename].replace(before, after)
+                self.assertNotEqual(changed, texts[filename])
+                self.assertTrue(audit_all({**texts, filename: changed})[deploy])
+        for name in (prepare, deploy):
+            extra = texts[name] + "  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+            self.assertTrue(audit_all({**texts, name: extra})[deploy])
+        self.assertTrue(audit_all({**texts, "duplicate.yml": texts[prepare]})[deploy])
 
     def test_workflow_run_chain_makes_followers_pr_reachable(self):
         follower = DEPLOY.replace(
@@ -1928,10 +2051,13 @@ class WorkflowForkSafetyTests(unittest.TestCase):
         guard_a = "github.event.workflow_run.event == 'push'"
         reordered = prepare.replace(
             "    if: >-\n      ${{ github.event.workflow_run.conclusion == 'success' &&\n"
-            f"          {guard_a} &&\n          github.event.workflow_run.head_branch == 'main' &&\n"
+            f"          {guard_a} &&\n"
+            "          github.event.workflow_run.path == '.github/workflows/runtime-ci.yml' &&\n"
+            "          github.event.workflow_run.head_branch == 'main' &&\n"
             "          github.event.workflow_run.head_repository.full_name == github.repository }}",
             "    if: >-\n      ${{ github.event.workflow_run.head_repository.full_name == github.repository\n"
             f"          && github.event.workflow_run.head_branch == 'main'\n          && {guard_a}\n"
+            "          && github.event.workflow_run.path == '.github/workflows/runtime-ci.yml'\n"
             "          && github.event.workflow_run.conclusion == 'success' }}",
         )
         self.assertNotEqual(reordered, prepare)
@@ -2288,7 +2414,7 @@ class WorkflowForkSafetyTests(unittest.TestCase):
         texts = self.texts()
         for label in ("macos-15-large", "macos-15-xlarge"):
             for name, text in (("fixture.yml", GOOD), ("browser-ci.yml", texts["browser-ci.yml"])):
-                changed = text.replace("runs-on: ubuntu-latest", "runs-on: " + label, 1)
+                changed = re.sub(r"runs-on: ubuntu-(?:latest|24\.04)", "runs-on: " + label, text, count=1)
                 self.assertNotEqual(changed, text)
                 self.assertTrue(any("runner" in p for p in audit(changed)))
                 self.assertTrue(any("runner" in p for p in audit_all({**texts, name: changed})[name]))
