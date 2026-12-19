@@ -115,7 +115,7 @@ This repository contains the complete delivery baseline: **{len(epics)} epics, {
 
 - [Delivery Project]({project_url}) · [Program issue]({program_url})
 - [Product scope](docs/PRODUCT.md) · [Delivery plan and complete task list](docs/DELIVERY_PLAN.md)
-- [Metric catalog](docs/METRICS.md) · [UI concept](docs/UI.md) · [Architecture](docs/ARCHITECTURE.md)
+- [Metric catalog](docs/METRICS.md) · [Vocabulary source index](INDEX.md) · [UI concept](docs/UI.md) · [Architecture](docs/ARCHITECTURE.md)
 - [Contribution and ownership](CONTRIBUTING.md) · [Governance](docs/GOVERNANCE.md)
 - [Organization boundaries and current inventory](docs/organization-boundaries.md) · [Historical source audit](docs/SOURCE_AUDIT.md)
 - [Project configuration and dependency readback](docs/project-configuration-readback-20261018.md)

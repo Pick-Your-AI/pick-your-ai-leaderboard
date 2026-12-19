@@ -100,6 +100,57 @@ test("unknown actor/time/visibility never becomes named measured evidence", () =
   assert.equal(hiddenPayload.evidence.length, 0);
 });
 
+test("a shared trailer name cannot assign PR credit by lookup order", () => {
+  const message = "Co-authored-by: Shared Name\nCo-authored-by: Shared Name\nCo-authored-by: Separate Name";
+  const first = { trailerName: "Shared Name", actor: fixture.reviewer, verificationReceipt: "synthetic-reviewer" };
+  const second = { trailerName: "Shared Name", actor: fixture.merger, verificationReceipt: "synthetic-merger" };
+  const separate = { ...first, trailerName: "Separate Name", actor: { id: 505, type: "User" } };
+  for (const verifiedPeople of [
+    [first, second, first],
+    [second, first, second],
+  ]) {
+    const parsed = parseDeclaredCoauthorTrailers(message, {
+      verifiedPeople: [...verifiedPeople, separate, { ...separate }],
+      declaredModels: [],
+    });
+    assert.equal(parsed.unresolvedCount, 1);
+    assert.deepEqual(
+      parsed.coauthors.map(({ actor }) => actor.id),
+      ["505"],
+    );
+    const out = normalizeGithubObservation(envelope({ verifiedCoauthors: parsed.coauthors }));
+    assert.deepEqual(
+      metrics(out, "pr_coauthored").map((fact) => fact.actorId),
+      ["505"],
+    );
+    assert.equal(metrics(out, "pr_merged").length, 1);
+  }
+});
+
+test("a rename keeps the same coauthor, but conflicting node IDs remain unresolved", () => {
+  const person = { trailerName: "Sample", actor: fixture.reviewer, verificationReceipt: "synthetic-reviewer" };
+  const renamed = { ...person, actor: { id: fixture.reviewer.id, type: "User", login: "earlier-name" } };
+  const conflict = { ...person, actor: { ...fixture.reviewer, node_id: "U_OTHER" } };
+  const parse = (...verifiedPeople) =>
+    parseDeclaredCoauthorTrailers("Co-authored-by: Sample", { verifiedPeople, declaredModels: [] });
+  assert.deepEqual(parse(person, renamed), parse(renamed, person));
+  assert.equal(parse(renamed, person).coauthors[0].actor.githubNodeId, fixture.reviewer.node_id);
+  assert.equal(parse(renamed, person, conflict).unresolvedCount, 1);
+});
+
+test("an empty coauthor trailer cannot borrow a name or consume the next declaration", () => {
+  const options = {
+    verifiedPeople: [{ trailerName: "Sample", actor: fixture.reviewer, verificationReceipt: "synthetic-reviewer" }],
+    declaredModels: [{ trailerName: "Assistant", model: "Assistant", version: null }],
+  };
+  for (const newline of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
+    const message = ["Co-authored-by:", "Sample", "Co-authored-by:  ", "Co-authored-by: Assistant"].join(newline);
+    const parsed = parseDeclaredCoauthorTrailers(message, options);
+    assert.deepEqual(parsed.coauthors, []);
+    assert.deepEqual(parsed.assistance, [{ model: "Assistant", version: null }]);
+  }
+});
+
 test("verified coauthors conserve the object and model trailers never create people or expose emails", () => {
   const parsed = parseDeclaredCoauthorTrailers(
     "Co-authored-by: Verified Person\nCo-authored-by: Claude Opus 5.5\nCo-authored-by: Unknown Person",
