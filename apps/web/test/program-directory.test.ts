@@ -158,6 +158,19 @@ test("program links preserve dates, roles and actors while retiring unrelated sc
   assert.equal(params.get("snapshot"), null);
 });
 
+test("program links reset the previous repository's merge target without changing the original selection", () => {
+  const selected = selection("?repository=old&branch=release%2Fdemo&metric=pr_merged");
+  const entry = directory.programs[0]!;
+  for (const repository of [null, entry.repositoryIds[0]!]) {
+    const href = programHref("/contributors", selected, directory, [entry], "event", repository);
+    const target = selection(new URL(href, "https://example.invalid").search);
+    assert.equal(target.repository, repository);
+    assert.equal(target.branch, undefined);
+    assert.equal(target.metric, "pr_merged");
+  }
+  assert.equal(selected.branch, "release/demo");
+});
+
 test("union and unboarded links use the shared exact-scope contract, not sums or inferred repository membership", () => {
   const selected = selection("");
   const union = programSelection(

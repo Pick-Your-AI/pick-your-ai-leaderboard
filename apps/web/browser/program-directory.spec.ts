@@ -124,7 +124,7 @@ test("program contributor links preserve selected dates and roles, change member
   const api = await fixture(page);
   try {
     await page.goto(
-      "/programs/android?ui=api&repository=old&workstream=old&project=old&context=current&role=author&actors=user&snapshot=old-pin&start=2026-10-01T00:00:00.000Z&end=2026-10-18T00:00:00.000Z",
+      "/programs/android?ui=api&repository=old&branch=release%2Fdemo&metric=pr_merged&workstream=old&project=old&context=current&role=author&actors=user&snapshot=old-pin&start=2026-10-01T00:00:00.000Z&end=2026-10-18T00:00:00.000Z",
     );
     const link = directory(page).getByRole("link", { name: "Contributors with event-time membership", exact: true });
     await expect(link).toBeVisible();
@@ -141,11 +141,13 @@ test("program contributor links preserve selected dates and roles, change member
       start: "2026-10-01T00:00:00.000Z",
       end: "2026-10-18T00:00:00.000Z",
     });
-    for (const key of ["repository", "workstream", "snapshot", "proof", "cursor"]) expect(params.has(key)).toBe(false);
+    for (const key of ["repository", "branch", "workstream", "snapshot", "proof", "cursor"])
+      expect(params.has(key)).toBe(false);
     await page.goBack();
     await directory(page).getByRole("link", { name: "Pick-Your-AI/synthetic-shared-repository", exact: true }).click();
     await expect(page.getByRole("region", { name: "Snapshot provenance" })).toBeVisible();
     const request = api.calls.filter((url) => url.pathname.endsWith("/contributors")).at(-1)!;
+    expect(request.searchParams.has("branch")).toBe(false);
     expect(Object.fromEntries(request.searchParams)).toMatchObject({
       project: "PVT_A",
       context: "current",
@@ -222,12 +224,13 @@ test("configured but unapproved programs and malformed directories never become 
 
 test("the static directory stays readable when the site has no public API", async ({ page }) => {
   await page.route("**/api/v1/**", (route) => route.fulfill({ status: 404, contentType: "text/html", body: "" }));
-  await page.goto("/programs?ui=api");
+  await page.goto("/programs?ui=api&repository=old&branch=release%2Fdemo&metric=pr_merged");
   await expect(directory(page)).toContainText("5 configured programs");
   await expect(directory(page)).toContainText("measure registry could not be read");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await directory(page).getByRole("link", { name: deployed.programs[0].name, exact: true }).click();
   await expect(directory(page)).toContainText(deployed.programs[0].projectId);
+  expect(new URL(page.url()).searchParams.get("branch")).toBe("release/demo");
   await page.reload();
   await expect(directory(page)).toContainText(deployed.programs[0].projectId);
   await page.goBack();
