@@ -111,10 +111,10 @@ jobs:
             -v "$work/htdocs:/usr/local/apache2/htdocs:ro" \
             -v "$work/httpd-test.conf:/usr/local/apache2/conf/extra/httpd-test.conf:ro" \
             httpd:2.4-alpine \
-            httpd-foreground -C "Include conf/extra/httpd-test.conf"
+            httpd-foreground -c "Include conf/extra/httpd-test.conf"
 
           for _ in $(seq 1 20); do
-            if curl -sS -o /dev/null http://127.0.0.1:18080/version.json; then break; fi
+            if curl -s -o /dev/null http://127.0.0.1:18080/version.json 2>/dev/null; then break; fi
             sleep 0.5
           done
 
