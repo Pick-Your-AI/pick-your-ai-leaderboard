@@ -314,6 +314,7 @@ function WallDisplay({
   const recovery = useRef<"page" | "cycle" | null>(null);
   const automaticDue = useRef(false);
   const consecutiveErrors = useRef(0);
+  const reschedulePoll = useRef<(() => void) | null>(null);
   const region = useRef<HTMLElement>(null);
   const refresh = useCallback(() => {
     if (document.visibilityState !== "visible") return;
@@ -357,11 +358,13 @@ function WallDisplay({
         setFrame(null);
       } else triggerNow();
     };
+    reschedulePoll.current = schedule;
     schedule();
     document.addEventListener("visibilitychange", visibility);
     addEventListener("focus", triggerNow);
     return () => {
       disposed = true;
+      if (reschedulePoll.current === schedule) reschedulePoll.current = null;
       if (timer !== null) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
       removeEventListener("focus", triggerNow);
@@ -375,7 +378,9 @@ function WallDisplay({
     void readWallFrame(base, selected, options, position, pin.current, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return;
+        const hadErrors = consecutiveErrors.current > 0;
         consecutiveErrors.current = 0;
+        if (hadErrors) reschedulePoll.current?.();
         // The complete frame and current controls have passed validation.
         // Keep only this historical date/reference if a later read fails.
         lastVerified.current = {
