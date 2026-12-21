@@ -24,6 +24,7 @@ import {
 import {
   firstWallPage,
   nextWallPage,
+  nextWallPollDelayMs,
   readWallFrame,
   readWallQuery,
   wallBoards,
@@ -312,6 +313,7 @@ function WallDisplay({
   const active = useRef<AbortController | null>(null);
   const recovery = useRef<"page" | "cycle" | null>(null);
   const automaticDue = useRef(false);
+  const consecutiveErrors = useRef(0);
   const region = useRef<HTMLElement>(null);
   const refresh = useCallback(() => {
     if (document.visibilityState !== "visible") return;
@@ -331,6 +333,21 @@ function WallDisplay({
     return () => media.removeEventListener("change", change);
   }, []);
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+    const schedule = () => {
+      if (disposed) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        refresh();
+        schedule();
+      }, nextWallPollDelayMs(consecutiveErrors.current));
+    };
+    const triggerNow = () => {
+      consecutiveErrors.current = 0;
+      refresh();
+      schedule();
+    };
     const visibility = () => {
       const showing = document.visibilityState === "visible";
       setVisible(showing);
@@ -338,15 +355,16 @@ function WallDisplay({
         automaticDue.current = false;
         active.current?.abort();
         setFrame(null);
-      } else refresh();
+      } else triggerNow();
     };
-    const timer = setInterval(refresh, 20_000);
+    schedule();
     document.addEventListener("visibilitychange", visibility);
-    addEventListener("focus", refresh);
+    addEventListener("focus", triggerNow);
     return () => {
-      clearInterval(timer);
+      disposed = true;
+      if (timer !== null) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
-      removeEventListener("focus", refresh);
+      removeEventListener("focus", triggerNow);
     };
   }, [refresh]);
   useEffect(() => {
@@ -357,6 +375,7 @@ function WallDisplay({
     void readWallFrame(base, selected, options, position, pin.current, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return;
+        consecutiveErrors.current = 0;
         // The complete frame and current controls have passed validation.
         // Keep only this historical date/reference if a later read fails.
         lastVerified.current = {
@@ -371,6 +390,7 @@ function WallDisplay({
       })
       .catch((failure) => {
         if (!controller.signal.aborted) {
+          consecutiveErrors.current += 1;
           controller.abort();
           automaticDue.current = false;
           const problem = failure instanceof ReadFailure ? failure : new ReadFailure(503, "public_read_unavailable");

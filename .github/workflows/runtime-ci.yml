@@ -74,3 +74,87 @@ jobs:
       - run: python scripts/validate_plan.py
       - run: python -m unittest discover -s tests -v
       - run: python scripts/render_docs.py --check
+
+  htaccess-check:
+    name: Apache .htaccess offline rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify deploy/.htaccess against Apache httpd container
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'docker rm -f pyai-htaccess-test >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          mkdir -p "$work/htdocs/assets"
+          cp deploy/.htaccess "$work/htdocs/.htaccess"
+          printf '%s\n' '<!doctype html><html><body><div id="root"></div></body></html>' > "$work/htdocs/index.html"
+          printf '%s\n' '{"app":"pick-your-ai-leaderboard"}' > "$work/htdocs/version.json"
+          printf '%s\n' 'console.log("ok");' > "$work/htdocs/assets/app.js"
+          printf '%s\n' 'SECRET=1' > "$work/htdocs/.env"
+          cat > "$work/httpd-test.conf" <<'EOF'
+          LoadModule rewrite_module modules/mod_rewrite.so
+          LoadModule headers_module modules/mod_headers.so
+          LoadModule expires_module modules/mod_expires.so
+          LoadModule deflate_module modules/mod_deflate.so
+          <Directory "/usr/local/apache2/htdocs">
+            AllowOverride All
+            Require all granted
+          </Directory>
+          EOF
+          docker run -d --name pyai-htaccess-test -p 127.0.0.1:18080:80 \
+            -v "$work/htdocs:/usr/local/apache2/htdocs:ro" \
+            -v "$work/httpd-test.conf:/usr/local/apache2/conf/extra/httpd-test.conf:ro" \
+            httpd:2.4-alpine \
+            httpd-foreground -C "Include conf/extra/httpd-test.conf"
+
+          for _ in $(seq 1 20); do
+            if curl -sS -o /dev/null http://127.0.0.1:18080/version.json; then break; fi
+            sleep 0.5
+          done
+
+          check_status() {
+            local expected="$1" url="$2"; shift 2
+            local code
+            code="$(curl -sS -o "$work/body" -D "$work/hdr" -w '%{http_code}' "$@" "$url")"
+            [ "$code" = "$expected" ] || { echo "FAIL $url: got $code expected $expected"; cat "$work/hdr"; exit 1; }
+          }
+
+          # Plain HTTP without X-Forwarded-Proto: https -> 301 canonical HTTPS
+          check_status 301 http://127.0.0.1:18080/leaderboards
+          grep -qi '^location: https://leaderboard\.pickyour\.ai/leaderboards' "$work/hdr"
+
+          # www host -> 301 canonical HTTPS
+          check_status 301 http://127.0.0.1:18080/leaderboards -H 'Host: www.leaderboard.pickyour.ai' -H 'X-Forwarded-Proto: https'
+          grep -qi '^location: https://leaderboard\.pickyour\.ai/leaderboards' "$work/hdr"
+
+          # Dotfiles blocked (403)
+          check_status 403 http://127.0.0.1:18080/.htaccess -H 'X-Forwarded-Proto: https'
+          check_status 403 http://127.0.0.1:18080/.env -H 'X-Forwarded-Proto: https'
+
+          # .well-known preserved (404 when absent, not 403 or SPA)
+          check_status 404 http://127.0.0.1:18080/.well-known/pyai-nonexistent -H 'X-Forwarded-Proto: https'
+          ! grep -q 'id="root"' "$work/body"
+
+          # Missing assets -> 404 without immutable
+          check_status 404 http://127.0.0.1:18080/assets/does-not-exist.js -H 'X-Forwarded-Proto: https'
+          ! grep -qi '^cache-control:.*immutable' "$work/hdr"
+          check_status 404 http://127.0.0.1:18080/does-not-exist.json -H 'X-Forwarded-Proto: https'
+
+          # Backend paths -> 404 without SPA HTML
+          for p in /api/v1/health /API/v1/health /controls/auth/login /webhooks/github; do
+            check_status 404 "http://127.0.0.1:18080$p" -H 'X-Forwarded-Proto: https'
+            ! grep -q 'id="root"' "$work/body"
+          done
+
+          # Positive SPA route -> 200 no-cache; positive asset -> 200 immutable
+          check_status 200 http://127.0.0.1:18080/leaderboards -H 'X-Forwarded-Proto: https'
+          grep -q 'id="root"' "$work/body"
+          grep -qi '^cache-control:.*no-cache' "$work/hdr"
+          check_status 200 http://127.0.0.1:18080/assets/app.js -H 'X-Forwarded-Proto: https'
+          grep -qi '^cache-control:.*immutable' "$work/hdr"
