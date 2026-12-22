@@ -303,7 +303,7 @@ export function buildAggregateExplanation(capture, binding) {
     roles: sorted(scope.roles),
   };
   check(input.facts.length <= aggregateExplanationLimitsV1.facts, "aggregate_explanation_budget_exceeded");
-  check(policies.length > 0 && policies.length <= 98 && policies.length === aggregates.length);
+  check(policies.length > 0 && policies.length <= 100 && policies.length === aggregates.length);
   check(new Set(policies.map((policy) => policy.metricId)).size === policies.length);
   const metrics = policies.map((policy) => {
     const aggregate = aggregates.find((item) => item.metricId === policy.metricId);

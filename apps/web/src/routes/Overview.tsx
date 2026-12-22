@@ -255,7 +255,7 @@ export function LeaderboardsPage() {
         </fieldset>
       </form>
       <p role="status" className="muted">
-        {results.length} of 98 measures
+        {results.length} of 100 measures
       </p>
       {results.length === 0 ? (
         <EmptyState title="No measures match">

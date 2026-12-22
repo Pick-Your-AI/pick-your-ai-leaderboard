@@ -168,19 +168,19 @@
     "programs": 1,
     "epics": 20,
     "work_packages": 112,
-    "checklist_tasks": 474,
+    "checklist_tasks": 477,
     "proposed_issues": 133,
     "blocked_by_edges": 227
   },
   "metric_catalog": {
     "path": "metrics-and-ingestion.json",
-    "total": 98,
+    "total": 100,
     "families": {
       "delivery": 10,
       "lines": 7,
       "review": 9,
       "issues": 9,
-      "triage": 23,
+      "triage": 25,
       "research": 12,
       "craft": 10,
       "community": 8,

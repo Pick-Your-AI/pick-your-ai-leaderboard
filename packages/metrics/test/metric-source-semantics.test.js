@@ -1127,9 +1127,9 @@ semanticCase("HANDOFF-ACCEPTANCE", () => {
   });
 });
 
-test("the semantic inventory accounts for all 98 definitions and preserves exact existing semantic test references", async () => {
+test("the semantic inventory accounts for all 100 definitions and preserves exact existing semantic test references", async () => {
   assert.equal(inventory.synthetic, true);
-  assert.equal(metricDefinitionsV1.length, 98);
+  assert.equal(metricDefinitionsV1.length, 100);
   const covered = inventory.metrics.map((entry) => entry.id);
   const deferred = inventory.deferred.flatMap((group) => group.metric_ids);
   const existing = inventory.existing_evidence.map((entry) => entry.metric_id);

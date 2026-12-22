@@ -375,13 +375,13 @@ class PublicationTests(unittest.TestCase):
         self.assertNotIn("Synthetic checklist", json.dumps(receipt))
         self.assertEqual(digest(inventory), receipt["inventory_sha256"])
 
-    def test_real_baseline_flattens_to_133_specs_and_474_checklist_tasks(self):
+    def test_real_baseline_flattens_to_133_specs_and_477_checklist_tasks(self):
         backlog = json.loads((ROOT / "planning/project-backlog.json").read_text())
         specs = specs_from_backlog(backlog)
         self.assertEqual(133, len(specs))
         self.assertEqual(132, sum(s.get("parent") is not None for s in specs))
-        self.assertEqual(474, sum(len(s.get("tasks", [])) for s in specs))
-        self.assertEqual(474, sum(render_issue(s)["body"].count("- [ ] `LB-") for s in specs))
+        self.assertEqual(477, sum(len(s.get("tasks", [])) for s in specs))
+        self.assertEqual(477, sum(render_issue(s)["body"].count("- [ ] `LB-") for s in specs))
 
     def test_full_plan_synthetic_publication_resumes_and_has_exactly_132_edges(self):
         self.specs = specs_from_backlog(json.loads((ROOT / "planning/project-backlog.json").read_text()))

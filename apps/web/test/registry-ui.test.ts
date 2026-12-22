@@ -10,7 +10,7 @@ import { defaultScope, parseScope, routeParams, serializeScope, type Scope } fro
 const latest = "syn-r42";
 
 test("discovery and wall choices are derived from the same registry version", () => {
-  assert.equal(metrics.length, 98);
+  assert.equal(metrics.length, 100);
   assert.deepEqual(
     families,
     metricRegistryV1.ui_metadata.decision_state === "candidate" ? metricRegistryV1.ui_metadata.departments : [],

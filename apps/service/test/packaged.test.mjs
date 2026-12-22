@@ -67,5 +67,5 @@ test("built service starts from dist-only workspace packages with no metrics sou
     cwd: temporary,
     timeout: 15000,
   });
-  assert.deepEqual(JSON.parse(result.stdout), { status: 200, metrics: 98 });
+  assert.deepEqual(JSON.parse(result.stdout), { status: 200, metrics: 100 });
 });

@@ -53,7 +53,7 @@ export const publicParticipationSchema = z
       })
       .strict(),
     ranked: z.literal(false),
-    metrics: z.array(metric).max(98),
+    metrics: z.array(metric).max(100),
   })
   .strict()
   .superRefine((value, ctx) => {

@@ -5,12 +5,12 @@ import { aggregateMetric, getMetricUi, getMetricGroupingPolicy, getRegistryDepar
 
 const clone = () => structuredClone(metricRegistryV1);
 
-test("all 98 definitions have unique UI mappings, departments and explicit unavailable states", () => {
+test("all 100 definitions have unique UI mappings, departments and explicit unavailable states", () => {
   const registry = metricRegistrySchema.parse(clone());
   assert.equal(registry.ui_metadata.public_enabled, false);
   const departments = getRegistryDepartments(registry);
   assert.equal(departments.length, 10);
-  assert.equal(registry.ui_metadata.metrics.length, 98);
+  assert.equal(registry.ui_metadata.metrics.length, 100);
   for (const metric of registry.metrics) {
     const ui = getMetricUi(metric.id, registry);
     assert.ok(ui);

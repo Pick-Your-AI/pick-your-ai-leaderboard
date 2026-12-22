@@ -186,9 +186,9 @@ test("audit accounts for every registry definition and rejects unsupported net l
   const unsupported = metricDefinitionsV1.filter((metric) => !aggregations[metric.definition.aggregation]);
   assert.deepEqual(
     unsupported.map((metric) => metric.id),
-    ["net_lines"],
+    ["net_lines", "open_items_area_coverage", "open_items_needing_triage"],
   );
-  assert.equal(metricDefinitionsV1.length, 98);
+  assert.equal(metricDefinitionsV1.length, 100);
   assert.throws(
     () => aggregateMetric(input([]), { ...policy(unsupported[0]), aggregation: "sum" }, scope),
     /signed net changes/,

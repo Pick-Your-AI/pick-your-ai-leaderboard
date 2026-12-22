@@ -159,10 +159,10 @@ test("configured HTTPS reads and events survive preview env changes while other 
           "content",
           documentPolicyForApiBase(apiBase),
         );
-        await expect(page.getByRole("status").filter({ hasText: "98 of 98" })).toBeVisible();
+        await expect(page.getByRole("status").filter({ hasText: "100 of 100" })).toBeVisible();
         await page.getByRole("searchbox", { name: "Search definitions" }).fill("cspconfiguredapi");
         await page.getByRole("button", { name: "Search measures", exact: true }).click();
-        await expect(page.getByRole("status").filter({ hasText: "1 of 98" })).toBeVisible();
+        await expect(page.getByRole("status").filter({ hasText: "1 of 100" })).toBeVisible();
         const message = await page.evaluate(
           (base) =>
             new Promise<string>((resolve, reject) => {

@@ -167,7 +167,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["PR-CREATION"],
+      "case_ids": [
+        "PR-CREATION"
+      ],
       "remaining_scope": "Draft/readiness labels and live source approval remain outside this creation-count boundary."
     },
     {
@@ -176,7 +178,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["PR-READINESS"],
+      "case_ids": [
+        "PR-READINESS"
+      ],
       "remaining_scope": "The test assumes an explicitly host-verified readiness cohort; it does not prove timeline collection complete."
     },
     {
@@ -185,7 +189,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["PR-DELIVERY"],
+      "case_ids": [
+        "PR-DELIVERY"
+      ],
       "remaining_scope": "Physical default-branch delivery, team fractional shares and transfer conservation remain separate source work."
     },
     {
@@ -194,7 +200,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["PR-COAUTHOR"],
+      "case_ids": [
+        "PR-COAUTHOR"
+      ],
       "remaining_scope": "The fixture supplies synthetic verified links; it does not establish actual people, coauthor verification or fractional physical units."
     },
     {
@@ -203,7 +211,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["MERGE-STEWARD"],
+      "case_ids": [
+        "MERGE-STEWARD"
+      ],
       "remaining_scope": "This establishes actor/lens separation, not the quality of stewardship or a public policy approval."
     },
     {
@@ -212,7 +222,10 @@
       "aggregation": "ratio",
       "date_basis": "acceptedAt",
       "group_by": "actor_artifact",
-      "case_ids": ["DECIDED-SHARE", "DECISION-PROOF"],
+      "case_ids": [
+        "DECIDED-SHARE",
+        "DECISION-PROOF"
+      ],
       "remaining_scope": "Reopen-history reconciliation and production cohort completeness remain separate; this suite does not invent either."
     },
     {
@@ -221,7 +234,10 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["REVIEW-PARTICIPATION", "REVIEW-COHORT-PROOF"],
+      "case_ids": [
+        "REVIEW-PARTICIPATION",
+        "REVIEW-COHORT-PROOF"
+      ],
       "remaining_scope": "The transport is synthetic and does not establish permission or complete real repository history."
     },
     {
@@ -230,7 +246,10 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["REVIEW-ROUNDS", "REVIEW-COHORT-PROOF"],
+      "case_ids": [
+        "REVIEW-ROUNDS",
+        "REVIEW-COHORT-PROOF"
+      ],
       "remaining_scope": "These cases cover submitted round grouping and proof, not every eligibility or correction rule."
     },
     {
@@ -239,7 +258,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["REVIEW-FEEDBACK"],
+      "case_ids": [
+        "REVIEW-FEEDBACK"
+      ],
       "remaining_scope": "Standalone inline-comment grouping and substantive review quality are not claimed by these submitted-review cases."
     },
     {
@@ -248,7 +269,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "actor_artifact",
-      "case_ids": ["THREAD-RESOLUTION-CLOCK"],
+      "case_ids": [
+        "THREAD-RESOLUTION-CLOCK"
+      ],
       "remaining_scope": "Only the host-proven transition boundary is exercised; real thread identity, reopened histories and feedback-author/fixer attribution require separate evidence."
     },
     {
@@ -257,7 +280,9 @@
       "aggregation": "duration",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["REVIEW-WAIT-CLOCKS"],
+      "case_ids": [
+        "REVIEW-WAIT-CLOCKS"
+      ],
       "remaining_scope": "The engine retains internal actor rows; the public team/repository-only projection and source cohort construction are not certified here."
     },
     {
@@ -266,7 +291,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["ISSUE-REPORTER-CLOSER"],
+      "case_ids": [
+        "ISSUE-REPORTER-CLOSER"
+      ],
       "remaining_scope": "Public reporter identity is synthetic; source hydration and unboarded selection also have separate existing source-boundary tests."
     },
     {
@@ -275,7 +302,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["ISSUE-REPORTER-CLOSER"],
+      "case_ids": [
+        "ISSUE-REPORTER-CLOSER"
+      ],
       "remaining_scope": "A closing transition is operational activity, not implementing contribution or accepted resolution."
     },
     {
@@ -284,7 +313,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["COLLECTED-LABEL"],
+      "case_ids": [
+        "COLLECTED-LABEL"
+      ],
       "remaining_scope": "This tests one observed addition and exact replay. Cross-event reapplication/toggle policy is not certified by a single collected event."
     },
     {
@@ -293,7 +324,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["COLLECTED-ASSIGNMENT"],
+      "case_ids": [
+        "COLLECTED-ASSIGNMENT"
+      ],
       "remaining_scope": "The engine case counts raw events and exact replay. The separate explicit synthetic grouping helper does not approve the organization correction interval or award qualified curation."
     },
     {
@@ -302,7 +335,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["COLLECTED-MILESTONE"],
+      "case_ids": [
+        "COLLECTED-MILESTONE"
+      ],
       "remaining_scope": "The engine case counts raw events and exact replay. The separate explicit synthetic grouping helper does not approve the organization correction interval or award qualified curation."
     },
     {
@@ -311,7 +346,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "actor_artifact_interval",
-      "case_ids": ["PUBLIC-STEWARDSHIP-DAY"],
+      "case_ids": [
+        "PUBLIC-STEWARDSHIP-DAY"
+      ],
       "remaining_scope": "Issue-comment pin history and unsupported discussion stewardship require their own proven source or reviewed receipt; no sanction, offender or justification is inferred.",
       "grouping_seconds": 86400,
       "grouping_policy_version": "public-stewardship-day/v1"
@@ -322,7 +359,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["FIRST-REVIEW-SEQUENCE"],
+      "case_ids": [
+        "FIRST-REVIEW-SEQUENCE"
+      ],
       "remaining_scope": "The transport is synthetic and complete only within the fixture. It certifies no review substance, reviewer expertise, source authorization or real history completeness."
     },
     {
@@ -331,7 +370,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["TITLE-SCOPE-EDIT"],
+      "case_ids": [
+        "TITLE-SCOPE-EDIT"
+      ],
       "remaining_scope": "The normalizer proves a text difference only; it does not assess whether the edit is meaningful, formatting-only or one item-day group. Native edit-history acquisition and live source approval remain separate."
     },
     {
@@ -340,7 +381,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["PROJECT-UPDATE-PUBLICATION"],
+      "case_ids": [
+        "PROJECT-UPDATE-PUBLICATION"
+      ],
       "remaining_scope": "The transition shape is supplied by an enriched synthetic envelope; the optional Project status-update feature, substantive content and native webhook collection are not established."
     },
     {
@@ -349,7 +392,9 @@
       "aggregation": "count",
       "date_basis": "occurredAt",
       "group_by": "canonical",
-      "case_ids": ["DUPLICATE-CANONICALIZATION"],
+      "case_ids": [
+        "DUPLICATE-CANONICALIZATION"
+      ],
       "remaining_scope": "Preserved unique evidence on the duplicate and an accompanying closure are not verified by the normalizer; only the intentional, publicly verified, event-proven relation and its canonical pair are. The normalizer does not gate on the relationship action: a mark followed by a removal or un-mark of the same pair yields two raw units, so pair uniqueness holds per mark event only and reversal handling is remaining scope."
     },
     {
@@ -358,7 +403,9 @@
       "aggregation": "count",
       "date_basis": "acceptedAt",
       "group_by": "canonical",
-      "case_ids": ["FINDING-ACCEPTANCE"],
+      "case_ids": [
+        "FINDING-ACCEPTANCE"
+      ],
       "remaining_scope": "The receipt gate checks independence and target actor identity only. The substance of the finding, its version selection and collaborator attribution rest on the reviewer and separate source work."
     },
     {
@@ -367,7 +414,9 @@
       "aggregation": "count",
       "date_basis": "acceptedAt",
       "group_by": "canonical",
-      "case_ids": ["RESOLUTION-ACCEPTANCE"],
+      "case_ids": [
+        "RESOLUTION-ACCEPTANCE"
+      ],
       "remaining_scope": "The closing link between the issue and the deliverable and the quality of the solution are not verified by the receipt gate; only the reviewed target actor is credited."
     },
     {
@@ -376,7 +425,9 @@
       "aggregation": "count",
       "date_basis": "acceptedAt",
       "group_by": "canonical",
-      "case_ids": ["CLARIFICATION-ACCEPTANCE"],
+      "case_ids": [
+        "CLARIFICATION-ACCEPTANCE"
+      ],
       "remaining_scope": "Whether an edit improved scope, reproduction or acceptance criteria is the reviewer's judgment; the gate does not group edits into clarification groups."
     },
     {
@@ -385,7 +436,9 @@
       "aggregation": "count",
       "date_basis": "acceptedAt",
       "group_by": "canonical",
-      "case_ids": ["HANDOFF-ACCEPTANCE"],
+      "case_ids": [
+        "HANDOFF-ACCEPTANCE"
+      ],
       "remaining_scope": "The gate does not verify the handoff note, the receiving owner's acceptance or documentation; it credits the reviewed target actor on an independent receipt."
     }
   ],
@@ -408,7 +461,11 @@
     },
     {
       "id": "additional-semantic-cases",
-      "metric_ids": ["accepted_suggestions", "mentorship", "onboarding"],
+      "metric_ids": [
+        "accepted_suggestions",
+        "mentorship",
+        "onboarding"
+      ],
       "reason": "These definitions require further actual source/receipt inclusion and exclusion cases. A raw activity or generic approved author fact does not prove exact suggestion links or consented mentorship/onboarding. Reviewed again and left deferred: accepted_suggestions counts on an integrated_at clock and an exact suggestion link, neither of which any admitted source or receipt supplies (the generic receipt carries only an acceptance clock); mentorship and onboarding need recorded mentor/mentee consent and, for onboarding, a first-contribution milestone linked to a support relationship, while the generic receipt checks only reviewer independence and target identity."
     }
   ],
@@ -886,6 +943,20 @@
       "positive_test": "different field facets and reversals retain raw events but share one observed editor item day",
       "negative_test": "missing editor, item identity, source time or event proof cannot create an observed item day",
       "limitation": "Explicitly enriched synthetic Project item transitions exercise the real normalizer and engine under project-field-day/v1. The cases cover observed editor/item/source-day grouping and bounded authority, deduplication, no-op, snapshot and subtype exclusions. They do not establish native projects_v2_item parsing, installed grants, complete field history, live sender identity, manual work, independent correction authority or public activation. Coverage remains incomplete, ranks null and publicEnabled false; the UI stays definition_only with no selectable/default combination. Scalar field edits are separate from Project progress-update publication."
+    },
+    {
+      "metric_id": "open_items_area_coverage",
+      "path": "packages/metrics/test/repository-label-coverage.test.mjs",
+      "positive_test": "open_items_area_coverage computes exact public issue/PR counts, coverage share, and separates pya-triage-jev[bot] from people",
+      "negative_test": "open_items_area_coverage rejects private repositories, confidence scores, and never enables ranking",
+      "limitation": "Covers synthetic public-repository snapshot computation and non-ranking/privacy guards; live GitHub App collection and real-data reconciliation remain separate gates."
+    },
+    {
+      "metric_id": "open_items_needing_triage",
+      "path": "packages/metrics/test/repository-label-coverage.test.mjs",
+      "positive_test": "open_items_needing_triage lists only open public items lacking area:* labels with source URLs and owners",
+      "negative_test": "open_items_needing_triage excludes closed or area-labeled items, rejects private or confidence-bearing inputs, and returns null share on empty repo",
+      "limitation": "Covers synthetic public-repository needs-triage filtering and non-ranking/privacy guards; live GitHub App collection and UI rendering remain separate gates."
     }
   ]
 }

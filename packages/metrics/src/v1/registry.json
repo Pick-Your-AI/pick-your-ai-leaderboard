@@ -3974,6 +3974,88 @@
         "LB-11.04",
         "LB-15.05"
       ]
+    },
+    {
+      "id": "open_items_area_coverage",
+      "family": "triage",
+      "name": "Open items with area label",
+      "attribution": "repository snapshot (non-actor; labeler breakdown by service-account classification: people, pya-triage-jev[bot], other automation; a user-account actor is not evidence of manual work)",
+      "source": "public repository open issues/PRs snapshot + LabeledEvent timeline",
+      "counting_rule": "count and share of open public issues and pull requests carrying at least one area:* label at snapshot time; repository coverage metric only, never contributor credit or ranking",
+      "event_clock": "snapshot_at",
+      "coverage_class": "snapshot",
+      "display": "context",
+      "shared_rules": [
+        "identity",
+        "privacy",
+        "coverage",
+        "corrections",
+        "time_windows",
+        "deduplication",
+        "eligibility"
+      ],
+      "definition": {
+        "unit": "share and count of open public items with an area:* label",
+        "aggregation": "repository_snapshot_coverage_never_ranked",
+        "numerator": "open public issues and pull requests carrying at least one area:* label at snapshot_at, with LabeledEvent actor-kind breakdown (people, pya-triage-jev[bot], other automation)",
+        "denominator": {
+          "kind": "open_public_items",
+          "definition": "All open public issues and pull requests in the same repository at snapshot_at; private repositories and model confidence scores are excluded."
+        },
+        "denominator_filter_rule": "Apply identical public-repository visibility and snapshot_at scope to numerator and denominator; report explicit null share when denominator is zero.",
+        "display_policy": "context",
+        "release_eligibility": "descriptive-only",
+        "source_coverage_class": "snapshot",
+        "event_clock": "snapshot_at",
+        "subjective_qualification": "Repository triage coverage only; never contributor credit, never feeds any ranking, and excludes model confidence scores",
+        "launch_gate": "All common gates, public-only visibility, non-ranking audit, and real-data reconciliation against direct GitHub counts must pass."
+      },
+      "backlog_work_packages": [
+        "LB-06.05",
+        "LB-08.02",
+        "LB-14.04"
+      ]
+    },
+    {
+      "id": "open_items_needing_triage",
+      "family": "triage",
+      "name": "Open items needing triage",
+      "attribution": "repository snapshot (non-actor; links to public source issues and existing owners)",
+      "source": "public repository open issues/PRs snapshot",
+      "counting_rule": "open public issues and pull requests lacking any area:* label at snapshot time; newcomer discovery list only, never contributor credit or ranking, excluding private repositories and confidence scores",
+      "event_clock": "snapshot_at",
+      "coverage_class": "snapshot",
+      "display": "context",
+      "shared_rules": [
+        "identity",
+        "privacy",
+        "coverage",
+        "corrections",
+        "time_windows",
+        "deduplication",
+        "eligibility"
+      ],
+      "definition": {
+        "unit": "open public items lacking an area:* label",
+        "aggregation": "repository_snapshot_list_never_ranked",
+        "numerator": "open public issues and pull requests without an area:* label at snapshot_at, linked to source URLs and existing repository owners",
+        "denominator": {
+          "kind": "not_applicable",
+          "definition": "Repository snapshot list and count; show total open public items and source-coverage caveats separately."
+        },
+        "denominator_filter_rule": "Apply identical public-repository visibility and snapshot_at scope; exclude private repositories and model confidence scores.",
+        "display_policy": "context",
+        "release_eligibility": "descriptive-only",
+        "source_coverage_class": "snapshot",
+        "event_clock": "snapshot_at",
+        "subjective_qualification": "Newcomer triage discovery only; never contributor credit, never ranked, and excludes model confidence scores",
+        "launch_gate": "All common gates, public-only visibility, non-ranking audit, and real-data reconciliation against direct GitHub counts must pass."
+      },
+      "backlog_work_packages": [
+        "LB-08.02",
+        "LB-11.04",
+        "LB-14.04"
+      ]
     }
   ],
   "ui_metadata": {
@@ -6894,6 +6976,56 @@
           "Synthetic candidate support does not establish source availability, accepted policy or public enablement.",
           "No selectable implementation is connected to this UI metadata version; this definition remains discoverable and not measured."
         ]
+      },
+      {
+        "metric_id": "open_items_area_coverage",
+        "department": "triage",
+        "synonyms": [
+          "area label coverage",
+          "repository label coverage"
+        ],
+        "maturity": "definition_only",
+        "source_class": "reconstructible",
+        "supported_states": [],
+        "supported_date_bases": [],
+        "supported_combinations": [],
+        "default_combination": null,
+        "lead_view": {
+          "overview": false,
+          "wall": false,
+          "order": null
+        },
+        "verification_cases": [],
+        "limitations": [
+          "Repository triage coverage only; never contributor credit or contributor ranking, and excludes model confidence scores and private repositories.",
+          "All common gates and real-data reconciliation against direct GitHub counts must pass.",
+          "No selectable UI view is connected to this UI metadata version; this definition remains discoverable and not measured."
+        ]
+      },
+      {
+        "metric_id": "open_items_needing_triage",
+        "department": "triage",
+        "synonyms": [
+          "needs triage",
+          "unlabeled open items"
+        ],
+        "maturity": "definition_only",
+        "source_class": "reconstructible",
+        "supported_states": [],
+        "supported_date_bases": [],
+        "supported_combinations": [],
+        "default_combination": null,
+        "lead_view": {
+          "overview": false,
+          "wall": false,
+          "order": null
+        },
+        "verification_cases": [],
+        "limitations": [
+          "Newcomer triage discovery only; never contributor credit or contributor ranking, and excludes model confidence scores and private repositories.",
+          "All common gates and real-data reconciliation against direct GitHub counts must pass.",
+          "No selectable UI view is connected to this UI metadata version; this definition remains discoverable and not measured."
+        ]
       }
     ]
   },
@@ -6926,8 +7058,14 @@
       "semantic_classifier": "none",
       "public_enabled": false,
       "receipt_lenses": [
-        { "state": "qualified", "date_basis": "occurredAt" },
-        { "state": "qualified", "date_basis": "acceptedAt" }
+        {
+          "state": "qualified",
+          "date_basis": "occurredAt"
+        },
+        {
+          "state": "qualified",
+          "date_basis": "acceptedAt"
+        }
       ]
     },
     {
@@ -6944,8 +7082,14 @@
       "semantic_classifier": "none",
       "public_enabled": false,
       "receipt_lenses": [
-        { "state": "qualified", "date_basis": "occurredAt" },
-        { "state": "qualified", "date_basis": "acceptedAt" }
+        {
+          "state": "qualified",
+          "date_basis": "occurredAt"
+        },
+        {
+          "state": "qualified",
+          "date_basis": "acceptedAt"
+        }
       ]
     },
     {
@@ -6962,8 +7106,14 @@
       "semantic_classifier": "none",
       "public_enabled": false,
       "receipt_lenses": [
-        { "state": "qualified", "date_basis": "occurredAt" },
-        { "state": "qualified", "date_basis": "acceptedAt" }
+        {
+          "state": "qualified",
+          "date_basis": "occurredAt"
+        },
+        {
+          "state": "qualified",
+          "date_basis": "acceptedAt"
+        }
       ]
     },
     {

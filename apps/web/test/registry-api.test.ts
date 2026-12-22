@@ -20,7 +20,7 @@ const servedRegistry = () => {
 
 test("API catalog discovery uses the fetched registry including its aliases and department labels", () => {
   const registry = catalog(servedRegistry());
-  assert.equal(discoverMetrics(registry, {}).length, 98);
+  assert.equal(discoverMetrics(registry, {}).length, 100);
   assert.deepEqual(
     discoverMetrics(registry, { catalogQuery: "serverexclusivealias" }).map((metric) => metric.id),
     ["pr_merged"],
@@ -163,7 +163,7 @@ test("API methods and discovery render supplied metadata without prototype recor
         navigate: () => {},
       }),
     );
-    assert.match(catalogPage, /1 of 98 defined measures/);
+    assert.match(catalogPage, /1 of 100 defined measures/);
     assert.match(catalogPage, /methodology\/pr_merged/);
     assert.doesNotMatch(catalogPage, /synthetic-aster|syn-r42/);
   } finally {
