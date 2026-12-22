@@ -202,9 +202,11 @@ const historicalAuthority = JSON.parse(
 );
 
 test("release stewardship pipeline: literal accepted-f80 authority preserves independently reviewed destination fences", () => {
+  // accepted-f80 predates open_items_area_coverage and open_items_needing_triage.
+  const postF80Metrics = new Set(["open_items_area_coverage", "open_items_needing_triage"]);
   assert.deepEqual(
     historicalAuthority.destinations.map(({ metricId }) => metricId),
-    metricRegistryV1.metrics.map(({ id }) => id),
+    metricRegistryV1.metrics.map(({ id }) => id).filter((id) => !postF80Metrics.has(id)),
   );
   for (const entry of historicalAuthority.destinations)
     for (const key of ["empty", "currentIntake"]) {
