@@ -108,11 +108,16 @@ function assertNoForbiddenKeys(value: unknown, seen = new Set<unknown>()): void 
   }
 }
 
+export function isAreaLabel(label: string | null | undefined): boolean {
+  if (typeof label !== "string") {
+    return false;
+  }
+  const trimmed = label.trim().toLowerCase();
+  return trimmed.startsWith("area:") && trimmed.length > "area:".length;
+}
+
 export function hasAreaLabel(labels: readonly string[]): boolean {
-  return labels.some((label) => {
-    const trimmed = label.trim().toLowerCase();
-    return trimmed.startsWith("area:") && trimmed.length > "area:".length;
-  });
+  return labels.some(isAreaLabel);
 }
 
 export function classifyLabelerActor(actor: LabelerActorInput | null | undefined): LabelerActorKind {
@@ -189,6 +194,9 @@ export function computeRepositoryLabelCoverage(snapshot: RepositoryLabelSnapshot
         coveredPullRequests += 1;
       }
       for (const ev of item.areaLabelEvents ?? []) {
+        if (!isAreaLabel(ev.label)) {
+          continue;
+        }
         const kind = classifyLabelerActor(ev.actor);
         if (kind === "human") labelerBreakdown.human += 1;
         else if (kind === "triage_jev_bot") labelerBreakdown.triageJevBot += 1;
@@ -228,6 +236,7 @@ export function computeRepositoryLabelCoverage(snapshot: RepositoryLabelSnapshot
       caveats: [
         "Repository triage coverage only; never contributor credit or ranking.",
         "A user-account actor is not evidence of manual work.",
+        "labelerBreakdown counts area:* LabeledEvent entries by actor kind, not unique covered items; multiple area:* events on one item increment each matching actor kind, and covered items with no recorded area:* label events add nothing.",
         "Private repositories and model confidence scores are excluded.",
       ],
     },

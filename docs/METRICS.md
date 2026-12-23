@@ -6103,7 +6103,7 @@ Every definition below retains its numerator, denominator, event clock, source c
 
 **Source:** public repository open issues/PRs snapshot + LabeledEvent timeline
 
-**Counting rule:** count and share of open public issues and pull requests carrying at least one area:* label at snapshot time; repository coverage metric only, never contributor credit or ranking
+**Counting rule:** count and share of open public issues and pull requests carrying at least one area:* label at snapshot time; labelerBreakdown counts area:* LabeledEvent entries by actor kind (not unique covered items, so counts can exceed coveredItems when multiple area:* events occur on one item, and covered items with no recorded area:* label events add nothing); repository coverage metric only, never contributor credit or ranking
 
 **Event clock:** snapshot_at
 
@@ -6127,7 +6127,7 @@ Every definition below retains its numerator, denominator, event clock, source c
 
 **Aggregation:** repository_snapshot_coverage_never_ranked
 
-**Numerator:** open public issues and pull requests carrying at least one area:* label at snapshot_at, with LabeledEvent actor-kind breakdown (people, pya-triage-jev[bot], other automation)
+**Numerator:** open public issues and pull requests carrying at least one area:* label at snapshot_at, with an actor-kind breakdown (people, pya-triage-jev[bot], other automation, unknown) counting area:* LabeledEvent entries rather than unique covered items (counts can exceed coveredItems when multiple area:* events occur on one item, and covered items without recorded area:* label events add nothing)
 
 ##### Denominator
 

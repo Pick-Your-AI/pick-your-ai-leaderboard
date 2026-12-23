@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyLabelerActor, computeRepositoryLabelCoverage } from "../dist/index.js";
+import { classifyLabelerActor, computeRepositoryLabelCoverage, isAreaLabel } from "../dist/index.js";
 
 test("open_items_area_coverage computes exact public issue/PR counts, coverage share, and separates pya-triage-jev[bot] from people", () => {
   const result = computeRepositoryLabelCoverage({
@@ -199,4 +199,64 @@ test("open_items_needing_triage excludes closed or area-labeled items, rejects p
   assert.equal(empty.open_items_area_coverage.coverageShare, null);
   assert.equal(empty.open_items_needing_triage.count, 0);
   assert.deepEqual(empty.open_items_needing_triage.items, []);
+});
+
+test("open_items_area_coverage skips non-area:* label events and counts area:* events rather than unique items", () => {
+  assert.equal(isAreaLabel("area:web"), true);
+  assert.equal(isAreaLabel("  AREA:ci "), true);
+  assert.equal(isAreaLabel("area:"), false);
+  assert.equal(isAreaLabel("bug"), false);
+  assert.equal(isAreaLabel(null), false);
+  assert.equal(isAreaLabel(undefined), false);
+
+  const result = computeRepositoryLabelCoverage({
+    repository: "Pick-Your-AI/pick-your-ai-website",
+    visibility: "public",
+    snapshotAt: "2026-12-23T23:00:00Z",
+    items: [
+      {
+        number: 600,
+        kind: "issue",
+        state: "open",
+        title: "Non-area events only",
+        url: "https://github.com/Pick-Your-AI/pick-your-ai-website/issues/600",
+        labels: ["area:web", "bug"],
+        areaLabelEvents: [
+          { label: "bug", actor: { login: "CompleteDotTech", type: "User" } },
+          { label: "area:", actor: { login: "pya-triage-jev[bot]", type: "Bot" } },
+          { label: null, actor: { login: "github-actions[bot]", type: "Bot" } },
+        ],
+      },
+      {
+        number: 601,
+        kind: "issue",
+        state: "open",
+        title: "Multi-event area item",
+        url: "https://github.com/Pick-Your-AI/pick-your-ai-website/issues/601",
+        labels: ["area:web", "area:ci"],
+        areaLabelEvents: [
+          { label: "area:web", actor: { login: "CompleteDotTech", type: "User" } },
+          { label: "area:ci", actor: { login: "pya-triage-jev[bot]", type: "Bot" } },
+        ],
+      },
+      {
+        number: 602,
+        kind: "pull_request",
+        state: "open",
+        title: "Covered without events",
+        url: "https://github.com/Pick-Your-AI/pick-your-ai-website/pull/602",
+        labels: ["area:docs"],
+      },
+    ],
+  });
+
+  const cov = result.open_items_area_coverage;
+  assert.equal(cov.openItems, 3);
+  assert.equal(cov.coveredItems, 3);
+  assert.deepEqual(cov.labelerBreakdown, {
+    human: 1,
+    triageJevBot: 1,
+    otherAutomation: 0,
+    unknown: 0,
+  });
 });

@@ -3981,7 +3981,7 @@
       "name": "Open items with area label",
       "attribution": "repository snapshot (non-actor; labeler breakdown by service-account classification: people, pya-triage-jev[bot], other automation; a user-account actor is not evidence of manual work)",
       "source": "public repository open issues/PRs snapshot + LabeledEvent timeline",
-      "counting_rule": "count and share of open public issues and pull requests carrying at least one area:* label at snapshot time; repository coverage metric only, never contributor credit or ranking",
+      "counting_rule": "count and share of open public issues and pull requests carrying at least one area:* label at snapshot time; labelerBreakdown counts area:* LabeledEvent entries by actor kind (not unique covered items, so counts can exceed coveredItems when multiple area:* events occur on one item, and covered items with no recorded area:* label events add nothing); repository coverage metric only, never contributor credit or ranking",
       "event_clock": "snapshot_at",
       "coverage_class": "snapshot",
       "display": "context",
@@ -3997,7 +3997,7 @@
       "definition": {
         "unit": "share and count of open public items with an area:* label",
         "aggregation": "repository_snapshot_coverage_never_ranked",
-        "numerator": "open public issues and pull requests carrying at least one area:* label at snapshot_at, with LabeledEvent actor-kind breakdown (people, pya-triage-jev[bot], other automation)",
+        "numerator": "open public issues and pull requests carrying at least one area:* label at snapshot_at, with an actor-kind breakdown (people, pya-triage-jev[bot], other automation, unknown) counting area:* LabeledEvent entries rather than unique covered items (counts can exceed coveredItems when multiple area:* events occur on one item, and covered items without recorded area:* label events add nothing)",
         "denominator": {
           "kind": "open_public_items",
           "definition": "All open public issues and pull requests in the same repository at snapshot_at; private repositories and model confidence scores are excluded."
