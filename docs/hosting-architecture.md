@@ -13,7 +13,7 @@ acceptance retain their existing gates.
 
 Use the dedicated **Pick-Your-AI/pick-your-ai-leaderboard** repository and the
 configured **leaderboard.pickyour.ai** public origin. Because GoDaddy cPanel
-shared hosting (`107.180.118.46`, shared with `pickyour.ai` and
+shared hosting (`<origin-ip>`, shared with `pickyour.ai` and
 `voicedemo.pickyour.ai`) provides Apache static hosting only — with **no
 Node.js 24 runtime** and **no PostgreSQL 17** — `hosting-topology/v2` splits
 static web delivery and stateful backend execution cleanly behind the single
@@ -77,7 +77,7 @@ for the first deployment; DigitalOcean supports it and the repository's
 ```mermaid
 flowchart TD
   B["Browser and GitHub"] --> CF["Cloudflare Edge (leaderboard.pickyour.ai · Full strict TLS)"]
-  CF -->|"/* static SPA & metadata"| GD["GoDaddy cPanel Origin (107.180.118.46 · ~/public_html/leaderboard.pickyour.ai)"]
+  CF -->|"/* static SPA & metadata"| GD["GoDaddy cPanel Origin (<origin-ip> · ~/public_html/leaderboard.pickyour.ai)"]
   CF -->|"/api/v1*, /controls/*, /webhooks/github"| EW["Cloudflare Edge Proxy Worker (edge-proxy/ · TLS + X-Edge-Origin-Secret)"]
   EW -->|"443/tcp · Cloudflare IPs only"| NG["Backend VM local nginx (TLS + secret check + strip)"]
   NG -->|"/api/v1*, /api/v1/updates (SSE unbuffered)"| P1["Loopback public listener (127.0.0.1:3001)"]
@@ -278,7 +278,7 @@ The repository now includes:
 
 - GoDaddy cPanel static web hosting (`deploy/.htaccess`, `scripts/deploy/remote-release.sh`,
   and `.github/workflows/deploy-static.yml`, documented in [DEPLOYMENT.md](DEPLOYMENT.md)),
-  matching `pickyour.ai` and `voicedemo.pickyour.ai` on origin `107.180.118.46`,
+  matching `pickyour.ai` and `voicedemo.pickyour.ai` on origin `<origin-ip>`,
 - A same-origin Cloudflare edge proxy Worker ([edge-proxy/cloudflare.config.ts](../edge-proxy/cloudflare.config.ts),
   [edge-proxy/src/index.ts](../edge-proxy/src/index.ts)) mounted on the `pickyour.ai` zone for
   `leaderboard.pickyour.ai/api/v1*`, `leaderboard.pickyour.ai/controls/*`, and
@@ -312,7 +312,7 @@ and the upper-bound witness in [public-scope-capacity.test.mjs](../apps/service/
 
 | Dimension | Option (a): Lower contract ceiling to fit Cloudflare 32 KiB (GoDaddy + Cloudflare Worker split) | Option (b): Keep 48 KiB / 100-project contract (DNS-only direct nginx origin) |
 | --- | --- | --- |
-| DNS proxy mode | **Proxied** (`A` -> `107.180.118.46`, orange cloud) in `pickyour.ai` zone | **DNS-only** (grey cloud) `A` -> DigitalOcean Droplet IP running nginx (`large_client_header_buffers 4 64k`) |
+| DNS proxy mode | **Proxied** (`A` -> `<origin-ip>`, orange cloud) in `pickyour.ai` zone | **DNS-only** (grey cloud) `A` -> DigitalOcean Droplet IP running nginx (`large_client_header_buffers 4 64k`) |
 | Static hosting | Reuses existing GoDaddy cPanel SSH/rsync pipeline (`deploy-static.yml`) | Served directly from Droplet nginx alongside the single Node.js 24 runtime |
 | Backend routing | Cloudflare Worker (`pickyour-leaderboard-edge`) routes `/api/v1*`, `/controls/*`, `/webhooks/github` to private `BACKEND_ORIGIN` with `X-Edge-Origin-Secret` | nginx routes static assets and loopback listeners on the same host (no extra edge hop) |
 | TLS & DDoS edge | Cloudflare Universal SSL (`*.pickyour.ai`) + Cloudflare L7 DDoS/WAF + cPanel AutoSSL (Full strict) | Direct ACME/Let's Encrypt on nginx + DigitalOcean L3/L4 DDoS protection only |
@@ -389,7 +389,7 @@ full-month planning allocations below:
 
 | Item | Environment scope and rate | Monthly allowance |
 | --- | --- | ---: |
-| Static SPA hosting (GoDaddy cPanel) | Existing org-paid cPanel account (`107.180.118.46`, shared with `pickyour.ai` and `voicedemo.pickyour.ai`; `~/public_html/leaderboard.pickyour.ai`) | $0.00 _(incremental)_ |
+| Static SPA hosting (GoDaddy cPanel) | Existing org-paid cPanel account (`<origin-ip>`, shared with `pickyour.ai` and `voicedemo.pickyour.ai`; `~/public_html/leaderboard.pickyour.ai`) | $0.00 _(incremental)_ |
 | Backend application VMs and local SSD | Two DigitalOcean Basic Regular 2 vCPU / 4 GiB / 80 GiB Droplets (1 staging + 1 production) at $24.00 | $48.00 |
 | Managed PostgreSQL 17 compute & minimum storage | Two Standard Basic Regular 1 vCPU / 1 GiB / 10 GiB clusters (1 staging + 1 production, autoscaling disabled) at $15.15 | $30.30 |
 | **Incremental compute and database subtotal** | | **$78.30** |
