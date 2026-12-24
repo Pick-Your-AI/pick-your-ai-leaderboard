@@ -1961,7 +1961,9 @@ export async function createPipeline(options) {
   const monitorSource = (repositoryId) => `repository:${repositoryId}`;
   const monitorSuccess = (source, stage, started, revision = null) => {
     try {
-      options.monitor?.success({ source, stage, latencyMs: performance.now() - started, revision });
+      void Promise.resolve(
+        options.monitor?.success({ source, stage, latencyMs: performance.now() - started, revision }),
+      ).catch(() => undefined);
     } catch {
       /* telemetry cannot change durable outcomes */
     }
