@@ -1,3 +1,4 @@
+import { failureCode, failureExplanation, failureTitle } from "./failure.ts";
 import { publicMaintenanceClassificationReasons, publicDocumentationRecognitionReasons } from "@pick-your-ai/contracts";
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -418,14 +419,13 @@ export function EvidenceDrawer({
           </p>
           {error ? (
             <section role="alert" className="notice notice-error">
-              <h3>
-                {error.status === 404
-                  ? "Public record unavailable"
-                  : error.status === 410
-                    ? "Selection expired or revoked"
-                    : "Public read unavailable"}
-              </h3>
-              <p>{error.code}</p>
+              <h3>{failureTitle(error)}</h3>
+              <p>{failureExplanation(error)}</p>
+              {failureCode(error) && (
+                <p className="small muted">
+                  Error code: <code>{failureCode(error)}</code>
+                </p>
+              )}
               <p>This proof is no longer displayed. No fixture or retained personal content replaces it.</p>
             </section>
           ) : hidden || state.status === "loading" ? (

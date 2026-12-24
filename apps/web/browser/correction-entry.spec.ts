@@ -170,6 +170,11 @@ for (const configuration of [
         await expect(page.getByRole("alert")).toContainText("public_read_unavailable");
         await expect(page.getByText(configuration.message, { exact: true })).toBeVisible();
         await expect(accountLink(page)).toHaveCount(0);
+        await expect(page.getByRole("link", { name: "public correction form on GitHub", exact: true })).toHaveAttribute(
+          "href",
+          "https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/new?template=contribution_correction.yml",
+        );
+        await expect(page.getByRole("link", { name: "evidence and contributor-rights policy" })).toBeVisible();
         expect(api.metricCalls()).toBeGreaterThan(0);
         await api.assertReadOnly();
       } finally {
