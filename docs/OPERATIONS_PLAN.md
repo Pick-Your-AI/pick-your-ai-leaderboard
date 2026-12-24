@@ -2,6 +2,8 @@
 
 # Release and operations plan
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/operations/leaderboard-operations-plan)
+
 The complete plan covers the whole product. A specific release enables only capabilities with proven source support and accepted evidence; disabled capabilities are explicit, never zero-filled.
 
 Creating this repository, issue hierarchy and Project establishes the delivery plan. It does not install a GitHub App, select a host, provision credentials, enable a public metric or deploy a website. Staging validation and production verification remain separate work packages.

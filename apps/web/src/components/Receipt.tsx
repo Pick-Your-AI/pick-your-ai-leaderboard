@@ -3,6 +3,7 @@ import type { ContributionRecord, Person } from "../data/model.ts";
 import { getMetric } from "../data/registry.ts";
 import { repositories } from "../data/source.ts";
 import { formatDateTime } from "../lib/format.ts";
+import { useMediaQuery } from "../lib/hooks.ts";
 import { Link, ScopedLink } from "../lib/router.tsx";
 import { StateLabel } from "./status.tsx";
 
@@ -175,7 +176,7 @@ export function ReceiptDrawer({
   const panelRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const openerRef = useRef<Element | null>(null);
-  const modal = typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches;
+  const modal = useMediaQuery("(max-width: 1023px)");
 
   useEffect(() => {
     openerRef.current = document.activeElement;
@@ -187,6 +188,8 @@ export function ReceiptDrawer({
   }, []);
 
   useEffect(() => {
+    // The desktop panel can become full screen while focus is on the page behind it.
+    if (modal && !panelRef.current?.contains(document.activeElement)) headingRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -195,17 +198,18 @@ export function ReceiptDrawer({
       }
       if (!modal || event.key !== "Tab" || !panelRef.current) return;
       const focusable = panelRef.current.querySelectorAll<HTMLElement>(
-        "a[href], button, [tabindex='-1'], input, select",
+        "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex='0']",
       );
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       if (!first || !last) return;
-      if (event.shiftKey && document.activeElement === first) {
+      // The heading receives focus on open, but reverse tab from Close skips it.
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === headingRef.current)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
         event.preventDefault();
-        first.focus();
+        headingRef.current?.focus();
       }
     };
     document.addEventListener("keydown", onKey);

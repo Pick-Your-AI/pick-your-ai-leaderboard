@@ -347,6 +347,7 @@ export function ControlsApp() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const [signInMissing, setSignInMissing] = useState(false);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [invitations, setInvitations] = useState<EvidenceInvitation[]>([]);
   const [terms, setTerms] = useState<EvidenceTerms | null>(null);
@@ -387,9 +388,12 @@ export function ControlsApp() {
     const current = ++generation.current;
     setLoading(true);
     setError("");
+    setSignInMissing(false);
     clear();
+    let sessionRead = false;
     try {
       const s = verifiedSession(await control<Session>("/controls/session"));
+      sessionRead = true;
       const [p, r, i, editorial, evidenceTerms] = await Promise.all([
         control<ProfileData>("/controls/profile"),
         control<{ requests: Receipt[] }>("/controls/requests"),
@@ -434,7 +438,9 @@ export function ControlsApp() {
     } catch (e) {
       if (current !== generation.current) return;
       clear();
-      setError(e instanceof Error ? e.message : "Controls service unavailable.");
+      // No controls service answers here, so its sign-in address is a dead end too.
+      if (!sessionRead && e instanceof ControlsFailure && e.status === 404) setSignInMissing(true);
+      else setError(e instanceof Error ? e.message : "Controls service unavailable.");
     } finally {
       if (current === generation.current) setLoading(false);
     }
@@ -518,7 +524,19 @@ export function ControlsApp() {
           {notice}
         </p>
       )}
-      {!loading && !session && (
+      {!loading && signInMissing && (
+        <section role="alert">
+          <h2>Sign-in isn’t available yet</h2>
+          <p>
+            This site isn’t connected to its account service yet, so nobody can sign in and no request can be submitted
+            here. Please check back later.
+          </p>
+          <button className="button" onClick={() => void reload()}>
+            Check again
+          </button>
+        </section>
+      )}
+      {!loading && !session && !signInMissing && (
         <section>
           <h2>Sign in required</h2>
           <p>

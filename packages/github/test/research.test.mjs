@@ -179,6 +179,27 @@ test("synthetic, imported, generated and zero-change files cannot become researc
   }
 });
 
+test("the research blob and its source revision must use the same Git object format", () => {
+  for (const width of [40, 64]) {
+    const value = envelope();
+    const base = "a".repeat(width);
+    const revision = "b".repeat(width);
+    value.payload.pull_request.merge_commit_sha = revision;
+    Object.assign(value.integration, { before: base, after: revision, commitShas: [revision] });
+    Object.assign(value.integration.diff, { before: base, after: revision });
+    const note = value.researchRecords[0];
+    note.sourceRevision = revision;
+    note.blobSha = "c".repeat(width);
+    assert.deepEqual(
+      records(normalize(value)).map((fact) => fact.state),
+      ["pending"],
+    );
+
+    note.blobSha = "c".repeat(width === 40 ? 64 : 40);
+    assert.throws(() => normalize(value), /research record revision/);
+  }
+});
+
 test("malformed or ambiguous record identities fail closed without retaining source content", () => {
   for (const change of [
     { verified: false },
