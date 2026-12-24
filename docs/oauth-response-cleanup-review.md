@@ -2,8 +2,10 @@
 
 This is bounded engineering evidence for [LB-18.05 / #113](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/113),
 covering the browser identity provider's response lifecycle. It is not a release
-approval or a live GitHub OAuth test. The reviewed starting source is
-[`a1f8f07ac31d0851c1752cf3b1dd5696c4ba9fb9`](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/tree/a1f8f07ac31d0851c1752cf3b1dd5696c4ba9fb9).
+approval or a live GitHub OAuth test. The original adapter finding was reproduced
+against starting source
+[`a1f8f07ac31d0851c1752cf3b1dd5696c4ba9fb9`](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/tree/a1f8f07ac31d0851c1752cf3b1dd5696c4ba9fb9)
+(unchanged in `apps/controls/src/github.mjs` blob `65b87a17` through `main` `acd89c727f9f425374388bff8b9ddc343711ba79`).
 
 ## Finding and correction
 

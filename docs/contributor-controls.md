@@ -25,24 +25,23 @@ rejected callback consumes only its login state while retaining an existing
 session and private/public data.
 
 Nonempty 2xx identity-provider response bodies require well-formed UTF-8 before
-JSON parsing. This applies to the token exchange, account lookup and any nonempty
-revocation response. Malformed bytes cannot become replacement text and allow a
-session to be created. A known token is still revoked after a failed account
-lookup; malformed UTF-8 in a token response supplies no trusted token to use or revoke.
-Only the documented
+JSON parsing. This applies to the token exchange and account lookup responses;
+malformed bytes cannot become replacement text and allow a session to be created.
+A known token is still revoked after a failed account lookup; malformed UTF-8 in
+a token response supplies no trusted token to use or revoke.
+Only the documented empty
 [204 token-revocation result](https://docs.github.com/en/rest/apps/oauth-applications#delete-an-app-token)
-confirms cleanup before identity returns. Other 2xx revocation responses,
-including 200 and 202, fail with `502 Identity provider unavailable` under this
-GitHub adapter's response contract. A
+confirms cleanup before identity returns. Any revocation status other than 204
+(including 200 and 202) and any non-2xx provider response fails immediately with
+`502 Identity provider unavailable` before reading or decoding the body, and
+initiates body cancellation without awaiting transport cleanup. A
 [202 response](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.3) accepts work
 without confirming completion; this does not assert that every HTTP DELETE
 endpoint requires 204.
-Nonempty unexpected 2xx bodies still pass through the existing bounded decoder
-and JSON parser before the final acknowledgment check, retaining their original
-malformed-body error classification.
 The existing 65,536-byte limit, HTTP error classification and leading-BOM
-rejection remain in force. Failed callbacks retain the existing fixed error and
-consume their one-time login state without rotating an existing session.
+rejection remain in force for token exchange and account lookup responses. Failed
+callbacks retain the existing fixed error and consume their one-time login state
+without rotating an existing session.
 
 Sessions use random 256-bit identifiers stored only as SHA-256 hashes. Reauthentication deletes the presented old session and creates a new identifier. `__Host-controls_session` has `Secure`, `HttpOnly`, `Path=/`, `SameSite=Lax`, no Domain attribute and a maximum lifetime of fifteen minutes. Mutation requires exact same-origin `Origin`, JSON and a per-session CSRF header. Duplicate cookies, duplicate callback parameters and unexpected fields are rejected. No CORS enablement is supplied. Public reading stays anonymous. All responses use `no-store`, JSON content type, `nosniff` and a restrictive CSP.
 
@@ -198,9 +197,10 @@ limit. These checks do not establish the remaining accessible product journey,
 deployed identity or production-storage acceptance for #119/#53.
 
 `node --test apps/controls/test/oauth-response-encoding.test.mjs` covers malformed
-provider bytes at all three response stages, valid Unicode delivered in one-byte
-stream chunks, literal U+FFFD, BOM/JSON rejection, exact byte limits, unsuccessful
-HTTP status handling and empty 204 revocation. Its real disposable HTTP/SQLite
+provider bytes at the token exchange and account lookup response stages, valid
+Unicode delivered in one-byte stream chunks, literal U+FFFD, BOM/JSON rejection,
+exact byte limits, unsuccessful HTTP status handling, and empty 204 revocation
+(rejecting non-204 revocation statuses before decoding). Its real disposable HTTP/SQLite
 callback cases use fictional injected provider responses: a failed exchange
 preserves the complete prior state and public projection, consumes only the new
 login nonce, rejects replay, leaves the existing session usable and permits a
@@ -220,9 +220,11 @@ documented 204 acknowledgment permits identity to return. Empty or well-formed
 disposable HTTP/SQLite callback cases preserve the complete serialized private
 state and a populated public projection, consume only the login nonce, deny
 replay and keep the old session usable. A fresh 204 exchange then rotates the
-session successfully. The encoding suite retains its malformed-response cases;
-its two valid revoke200 bodies now reach the fixed acknowledgment failure after
-successful decoding. All provider responses are synthetic.
+session successfully. `node --test apps/controls/test/oauth-response-cleanup.test.mjs`
+covers status-before-body rejection for unexpected revocation statuses, immediate
+cancellation of rejected or oversized response bodies without awaiting slow
+transport cleanup, and callback/session continuity. All provider responses are
+synthetic.
 
 Remaining release evidence includes approved OAuth registration/credentials and exact callback, accepted reviewer/privacy/operator roster, real source/identity probes, production private storage ACL/retention/recovery controls, staffed private alternative verification/destination, accessible UI and real participant journeys, policy recalculation preview/activation, all-public-surface suppression propagation, actual deployed correction readback and affected-owner acceptance. Neither an account role nor a response commitment is accepted by broad repository coding authorization.
 
