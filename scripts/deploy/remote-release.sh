@@ -13,6 +13,8 @@
 #   ~/leaderboard-releases/.state/activating   sha currently being synced into docroot (transient)
 #   ~/leaderboard-releases/.state/log          append-only activation log (UTC)
 #   ~/leaderboard-releases/backups/            tarball of docroot taken before each activation
+#   ~/.deploy.lock                           shared GoDaddy host deploy lock (acquired first)
+#   ~/leaderboard-releases/.lock               leaderboard app release lock (acquired second)
 #
 # Commands: prepare | finalize | validate | activate | restore [expected_sha] | status | prune [keep]
 set -euo pipefail
@@ -22,6 +24,7 @@ DOCROOT="${PYAI_DOCROOT:-$HOME/public_html/leaderboard.pickyour.ai}"
 RELEASES="$HOME/leaderboard-releases"
 STATE="$RELEASES/.state"
 BACKUPS="$RELEASES/backups"
+HOST_LOCK="$HOME/.deploy.lock"
 LOCK="$RELEASES/.lock"
 PRESERVE=(.well-known cgi-bin)
 
@@ -36,11 +39,15 @@ need_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || die "expected a full 40-char co
 expected_real_docroot="$(realpath "$HOME/public_html")/leaderboard.pickyour.ai"
 actual_real_docroot="$(realpath "$DOCROOT")"
 [[ "$actual_real_docroot" == "$expected_real_docroot" ]] || die "canonical docroot mismatch ($actual_real_docroot != $expected_real_docroot)"
-mkdir -p "$STATE" "$BACKUPS"
-
-# Serialize release operations on host even across concurrent workflows.
-exec 9>"$LOCK"
-flock -w 300 9 || die "timed out waiting for release lock"
+# Serialize release operations across all sites on this GoDaddy host (HOST_LOCK first)
+# and within leaderboard (LOCK second); `status` stays lock-free.
+acquire_locks() {
+  exec 8>"$HOST_LOCK"
+  flock -w 300 8 || die "timed out waiting for host deploy lock"
+  mkdir -p "$STATE" "$BACKUPS"
+  exec 9>"$LOCK"
+  flock -w 300 9 || die "timed out waiting for release lock"
+}
 
 sync_into_docroot() {
   local src="$1" mode ex=() p
@@ -266,6 +273,7 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   prepare)
     need_sha "${1:-}"
+    acquire_locks
     staging="$RELEASES/.incoming-$1"
     rm -rf "$staging"
     seed="$(cat "$STATE/current" 2>/dev/null || true)"
@@ -280,6 +288,7 @@ case "$cmd" in
     ;;
   finalize)
     need_sha "${1:-}"
+    acquire_locks
     sha="$1"
     staging="$RELEASES/.incoming-$sha"
     [ ! -L "$staging" ] && [ -d "$staging" ] || die "nothing staged for $sha"
@@ -319,10 +328,13 @@ case "$cmd" in
     echo "finalized $sha"
     ;;
   validate)
-    need_sha "${1:-}"; validate "$1"
+    need_sha "${1:-}"
+    acquire_locks
+    validate "$1"
     ;;
   activate)
     need_sha "${1:-}"; sha="$1"
+    acquire_locks
     validate "$sha" >/dev/null
     cur="$(cat "$STATE/current" 2>/dev/null || true)"
     prev="$(cat "$STATE/previous" 2>/dev/null || true)"
@@ -353,6 +365,7 @@ case "$cmd" in
     log "activated $sha (was: ${cur:-none})"
     ;;
   restore)
+    acquire_locks
     expected_failed="${1:-}"
     phase="${2:-any}"
     if [ -n "$expected_failed" ]; then need_sha "$expected_failed"; fi
@@ -424,10 +437,14 @@ case "$cmd" in
     echo "previous=$(cat "$STATE/previous" 2>/dev/null || true)"
     echo "restore=$(cat "$STATE/restore" 2>/dev/null || true)"
     echo "activating=$(cat "$STATE/activating" 2>/dev/null || true)"
-    echo "releases:"; ls -1t "$RELEASES" | grep -E '^[0-9a-f]{40}$' || true
+    echo "releases:"
+    if [ -d "$RELEASES" ]; then
+      ls -1t "$RELEASES" | grep -E '^[0-9a-f]{40}$' || true
+    fi
     echo "docroot:"; ls -A "$DOCROOT"
     ;;
   prune)
+    acquire_locks
     keep="${1:-5}"
     [[ "$keep" =~ ^[1-9][0-9]*$ ]] || die "keep must be a positive integer, got '$keep'"
     cur="$(cat "$STATE/current" 2>/dev/null || true)"
