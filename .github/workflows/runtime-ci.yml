@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  checks:
+  preflight:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -74,6 +74,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    needs: preflight
     timeout-minutes: 20
     permissions:
       contents: read
@@ -111,6 +112,24 @@ jobs:
       - run: npm run build
       - name: Run npm test shard ${{ matrix.shard }} of 4
         run: node scripts/run-test-shard.mjs --shard ${{ matrix.shard }} --total 4
+
+  checks:
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [preflight, test]
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Verify preflight and test jobs succeeded
+        shell: bash
+        run: |
+          echo "preflight=${{ needs.preflight.result }}"
+          echo "test=${{ needs.test.result }}"
+          if [ "${{ needs.preflight.result }}" != "success" ] || [ "${{ needs.test.result }}" != "success" ]; then
+            echo "Required upstream job did not succeed."
+            exit 1
+          fi
 
   htaccess-check:
     name: Apache .htaccess offline rules
