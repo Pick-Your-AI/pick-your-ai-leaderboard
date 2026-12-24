@@ -218,7 +218,9 @@ allocation; it must not cause deletion of acknowledged data.
 ## Deployment, drain and recovery requirements
 
 Deploy only a selected reviewed commit or immutable image, with automatic
-production deployments disabled until the release receipt enables them.
+backend production deployments disabled until the release receipt enables them.
+The static frontend is the exception: it publishes each checked `main` build as a
+pre-launch preview ([runbook](DEPLOYMENT.md)).
 Build with the repository's pinned lockfile/toolchain and no service secrets.
 Test the gateway and protected host in staging, including authorization loss,
 source pauses, listener failure, disk-full behavior and rollback. Keep the
