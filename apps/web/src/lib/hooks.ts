@@ -89,7 +89,10 @@ export function useRead<T>(read: () => T, deps: readonly unknown[]): AsyncState<
 }
 
 export function usePrefersReducedMotion(): boolean {
-  const query = "(prefers-reduced-motion: reduce)";
+  return useMediaQuery("(prefers-reduced-motion: reduce)");
+}
+
+export function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
     (listener) => {
       const media = window.matchMedia(query);
