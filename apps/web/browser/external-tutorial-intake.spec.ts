@@ -333,3 +333,88 @@ test("tutorial reviewer can inspect the declaration but cannot select ordinary e
   await expect(page.getByText("Declared revision: revision-one")).toBeVisible();
   expect(writes).toEqual([]);
 });
+
+test("editing tutorial pins or attribution clears affirmative consent on create before submission", async ({
+  page,
+}) => {
+  const writes = await controls(page, { enabled: true });
+  await page.goto("/account");
+  await fillTutorial(page);
+  const choice = page.getByLabel(consent, { exact: true });
+  const editAndCheckReset = async (label: string, value: string) => {
+    await choice.check();
+    await expect(choice).toBeChecked();
+    await page.getByLabel(label, { exact: true }).fill(value);
+    await expect(choice).not.toBeChecked();
+  };
+  await editAndCheckReset("Declared tutorial revision", "revision-two");
+  await editAndCheckReset("Canonical tutorial HTTPS URL", "https://tutorial.example.invalid/lesson-two");
+  await editAndCheckReset("Tutorial content SHA-256", "d".repeat(64));
+  await editAndCheckReset("Pinned manifest content SHA-256", "e".repeat(64));
+  await editAndCheckReset("Your proposed role", "Declared coauthor");
+  await editAndCheckReset("Collaborator GitHub numeric IDs, comma separated", "3, 4");
+  await page.getByRole("button", { name: "Submit request", exact: true }).click();
+  await expect(choice).toBeFocused();
+  await expect(choice).toHaveAttribute("aria-invalid", "true");
+  expect(writes).toEqual([]);
+  await choice.check();
+  await page.getByRole("button", { name: "Submit request", exact: true }).click();
+  await expect(page.getByText("evidence · pending · version 1")).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]!.body.intake.externalTutorial).toEqual({
+    schemaVersion: "external-tutorial-declaration/v1",
+    canonicalUrl: "https://tutorial.example.invalid/lesson-two",
+    revision: { id: "revision-two", contentSha256: "d".repeat(64) },
+    manifest: { locator: carrier, contentSha256: "e".repeat(64) },
+    publishedAt: null,
+    attribution: [
+      { actorId: "1", role: "Declared coauthor" },
+      { actorId: "3", role: null },
+      { actorId: "4", role: null },
+    ],
+  });
+});
+
+test("editing tutorial pins or attribution clears affirmative consent on amendment before submission", async ({
+  page,
+}) => {
+  const writes = await controls(page, { enabled: true, requests: [receipt()] });
+  await page.goto("/account");
+  await page.getByText("Amend evidence", { exact: true }).click();
+  const amendment = page.locator("details").filter({ has: page.getByText("Amend evidence", { exact: true }) });
+  const choice = amendment.getByLabel(consent, { exact: true });
+  await amendment.getByLabel("Private amendment reason").fill("PRIVATE_AMENDMENT_REASON");
+  await amendment.getByLabel("Replace this evidence and return it to pending review").check();
+  for (const [label, value] of [
+    ["Declared tutorial revision", "revision-three"],
+    ["Canonical tutorial HTTPS URL", "https://tutorial.example.invalid/lesson-three"],
+    ["Tutorial content SHA-256", "f".repeat(64)],
+    ["Your proposed role", "Updated author"],
+    ["Amended collaborator GitHub numeric IDs, comma separated", "3, 5"],
+  ] as const) {
+    await choice.check();
+    await expect(choice).toBeChecked();
+    await amendment.getByLabel(label, { exact: true }).fill(value);
+    await expect(choice).not.toBeChecked();
+  }
+  await amendment.getByRole("button", { name: "Submit evidence amendment" }).click();
+  await expect(choice).toBeFocused();
+  await expect(choice).toHaveAttribute("aria-invalid", "true");
+  expect(writes).toEqual([]);
+  await choice.check();
+  await amendment.getByRole("button", { name: "Submit evidence amendment" }).click();
+  await expect(page.getByText("evidence · pending · version 4")).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]!.body.intake.externalTutorial).toEqual({
+    schemaVersion: "external-tutorial-declaration/v1",
+    canonicalUrl: "https://tutorial.example.invalid/lesson-three",
+    revision: { id: "revision-three", contentSha256: "f".repeat(64) },
+    manifest: { locator: carrier, contentSha256: "c".repeat(64) },
+    publishedAt: null,
+    attribution: [
+      { actorId: "1", role: "Updated author" },
+      { actorId: "3", role: null },
+      { actorId: "5", role: null },
+    ],
+  });
+});

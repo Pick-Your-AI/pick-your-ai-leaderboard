@@ -76,6 +76,8 @@ export interface EvidenceInvitation {
   externalTutorial?: ExternalTutorialDeclaration | null;
   externalTutorialConsentEnabled?: boolean;
 }
+export const CONTROLS_REQUEST_BODY_LIMIT = 16_384;
+export type EvidenceRequestEnvelope = { kind: "evidence" } | { version: number; reason: string };
 export interface EvidenceSubmissionFields {
   locator: string;
   category: string;
@@ -260,6 +262,7 @@ export function evidenceSubmissionInput(
   actorId: string,
   categories: readonly string[],
   tutorialTerms: EvidenceTerms | null = null,
+  envelope: EvidenceRequestEnvelope = { kind: "evidence" },
 ): FormResult<EvidenceSubmissionFields> {
   const errors: FieldErrors = {};
   const value = (name: string) => String(data.get(name) ?? "").trim();
@@ -392,27 +395,34 @@ export function evidenceSubmissionInput(
   }
   if (!selectedTerms) errors.consent = "Current evidence terms are unavailable. Reload before giving new consent.";
   else if (data.get("consent") !== "on") errors.consent = "Review the displayed terms and choose whether to consent.";
+  const submission: EvidenceSubmissionFields | null = selectedTerms
+    ? {
+        locator,
+        category,
+        scope,
+        detail,
+        collaborators,
+        consent: true,
+        intake: {
+          schemaVersion: external ? "evidence-intake/external-tutorial/v1" : "evidence-intake/v1",
+          termsVersion: selectedTerms.version,
+          termsDigest: selectedTerms.digest,
+          sourceUseBasis,
+          roles,
+          period,
+          ...(externalTutorial ? { externalTutorial } : {}),
+        },
+      }
+    : null;
+  if (
+    submission &&
+    new TextEncoder().encode(JSON.stringify({ ...envelope, ...submission })).byteLength > CONTROLS_REQUEST_BODY_LIMIT
+  ) {
+    const field = external ? "externalTutorial" : "detail";
+    errors[field] ??= "The full submission exceeds the 16,384-byte request limit. Shorten roles, details or reason.";
+  }
   if (Object.keys(errors).length) return { ok: false, errors };
-  return {
-    ok: true,
-    value: {
-      locator,
-      category,
-      scope,
-      detail,
-      collaborators,
-      consent: true,
-      intake: {
-        schemaVersion: external ? "evidence-intake/external-tutorial/v1" : "evidence-intake/v1",
-        termsVersion: selectedTerms!.version,
-        termsDigest: selectedTerms!.digest,
-        sourceUseBasis,
-        roles,
-        period,
-        ...(externalTutorial ? { externalTutorial } : {}),
-      },
-    },
-  };
+  return { ok: true, value: submission! };
 }
 
 export function sourceUseReviewInput(data: FormData): FormResult<SourceUseReviewInput> {

@@ -61,6 +61,7 @@ function RequestForm({
   tutorialTerms: EvidenceTerms | null;
 }) {
   const [kind, setKind] = useState("correction");
+  const [resetCount, setResetCount] = useState(0);
   const { errors, showErrors } = useControlFormErrors();
   return (
     <section>
@@ -76,10 +77,14 @@ function RequestForm({
           const form = e.currentTarget;
           const data = new FormData(form);
           if (kind === "evidence") {
-            const evidence = evidenceSubmissionInput(data, terms, actorId, categories, tutorialTerms);
+            const envelope = { kind: "evidence" } as const;
+            const evidence = evidenceSubmissionInput(data, terms, actorId, categories, tutorialTerms, envelope);
             showErrors(form, evidence.ok ? {} : evidence.errors);
             if (!evidence.ok) return;
-            if (await run("/controls/requests", { kind, ...evidence.value })) form.reset();
+            if (await run("/controls/requests", { ...envelope, ...evidence.value })) {
+              form.reset();
+              setResetCount((count) => count + 1);
+            }
             return;
           }
           const input = {
@@ -100,6 +105,7 @@ function RequestForm({
         </Field>
         {kind === "evidence" ? (
           <EvidenceIntakeFields
+            key={resetCount}
             actorId={actorId}
             terms={terms}
             tutorialTerms={tutorialTerms}

@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import {
   verifiedEvidenceTerms,
   type EvidenceInvitation,
@@ -81,11 +81,13 @@ function RoleField({
   label,
   initial,
   errors,
+  onFieldChange,
 }: {
   name: string;
   label: string;
   initial: string | null;
   errors: FieldErrors;
+  onFieldChange: () => void;
 }) {
   const [choice, setChoice] = useState(initial === null ? "unknown" : "described");
   return (
@@ -96,7 +98,10 @@ function RoleField({
             {...attributes}
             name={`${name}Choice`}
             value={choice}
-            onChange={(event) => setChoice(event.target.value)}
+            onChange={(event) => {
+              setChoice(event.target.value);
+              onFieldChange();
+            }}
           >
             <option value="unknown">Unknown — no role claimed</option>
             <option value="described">Describe the proposed role</option>
@@ -105,7 +110,9 @@ function RoleField({
       </IntakeField>
       {choice === "described" && (
         <IntakeField name={name} label={label} errors={errors}>
-          {(attributes) => <input {...attributes} name={name} maxLength={200} defaultValue={initial ?? ""} />}
+          {(attributes) => (
+            <input {...attributes} name={name} maxLength={200} defaultValue={initial ?? ""} onChange={onFieldChange} />
+          )}
         </IntakeField>
       )}
     </>
@@ -134,6 +141,11 @@ export function EvidenceIntakeFields({
   const [collaborators, setCollaborators] = useState(Object.keys(receipt?.collaborators ?? {}).join(", "));
   const [periodKind, setPeriodKind] = useState(initial?.period.kind ?? "unknown");
   const [sourceUseState, setSourceUseState] = useState(initial?.sourceUseBasis.state ?? "unresolved");
+  const [consentChecked, setConsentChecked] = useState(false);
+  const clearConsent = () => setConsentChecked(false);
+  useEffect(() => {
+    setConsentChecked(false);
+  }, [actorId, receipt?.id, receipt?.version, external, selectedTerms?.version, selectedTerms?.digest]);
   const participantIds = [...new Set(collaborators.split(",").map((id) => id.trim()))]
     .filter((id) => /^[1-9][0-9]{0,19}$/.test(id) && id !== actorId)
     .slice(0, 20);
@@ -157,7 +169,10 @@ export function EvidenceIntakeFields({
               name="externalTutorial"
               type="checkbox"
               checked={external}
-              onChange={(event) => setExternal(event.target.checked)}
+              onChange={(event) => {
+                setExternal(event.target.checked);
+                clearConsent();
+              }}
             />
           )}
         </IntakeField>
@@ -181,7 +196,14 @@ export function EvidenceIntakeFields({
         errors={errors}
       >
         {(attributes) => (
-          <input {...attributes} name="locator" type="url" maxLength={2048} defaultValue={receipt?.locator} />
+          <input
+            {...attributes}
+            name="locator"
+            type="url"
+            maxLength={2048}
+            defaultValue={receipt?.locator}
+            onChange={clearConsent}
+          />
         )}
       </IntakeField>
       <IntakeField name="category" label={receipt ? "Amended category" : "Category"} errors={errors}>
@@ -191,6 +213,7 @@ export function EvidenceIntakeFields({
             name="category"
             key={String(external)}
             defaultValue={external ? "other" : receipt?.category}
+            onChange={clearConsent}
           >
             {(external ? ["other"] : categories).map((category) => (
               <option key={category}>{category}</option>
@@ -214,12 +237,19 @@ export function EvidenceIntakeFields({
                 type="url"
                 maxLength={2048}
                 defaultValue={declaration?.canonicalUrl}
+                onChange={clearConsent}
               />
             )}
           </IntakeField>
           <IntakeField name="tutorialRevision" label="Declared tutorial revision" errors={errors}>
             {(attributes) => (
-              <input {...attributes} name="tutorialRevision" maxLength={128} defaultValue={declaration?.revision.id} />
+              <input
+                {...attributes}
+                name="tutorialRevision"
+                maxLength={128}
+                defaultValue={declaration?.revision.id}
+                onChange={clearConsent}
+              />
             )}
           </IntakeField>
           <IntakeField name="tutorialHash" label="Tutorial content SHA-256" errors={errors}>
@@ -229,6 +259,7 @@ export function EvidenceIntakeFields({
                 name="tutorialHash"
                 maxLength={64}
                 defaultValue={declaration?.revision.contentSha256}
+                onChange={clearConsent}
               />
             )}
           </IntakeField>
@@ -239,6 +270,7 @@ export function EvidenceIntakeFields({
                 name="manifestHash"
                 maxLength={64}
                 defaultValue={declaration?.manifest.contentSha256}
+                onChange={clearConsent}
               />
             )}
           </IntakeField>
@@ -254,6 +286,7 @@ export function EvidenceIntakeFields({
                 maxLength={24}
                 placeholder="YYYY-MM-DDTHH:mm:ssZ"
                 defaultValue={declaration?.publishedAt ?? ""}
+                onChange={clearConsent}
               />
             )}
           </IntakeField>
@@ -266,14 +299,24 @@ export function EvidenceIntakeFields({
         }
         errors={errors}
       >
-        {(attributes) => <input {...attributes} name="scope" maxLength={300} defaultValue={receipt?.scope} />}
+        {(attributes) => (
+          <input {...attributes} name="scope" maxLength={300} defaultValue={receipt?.scope} onChange={clearConsent} />
+        )}
       </IntakeField>
       <IntakeField
         name="detail"
         label={receipt ? "Amended private review details" : "Private review details"}
         errors={errors}
       >
-        {(attributes) => <textarea {...attributes} name="detail" maxLength={2000} defaultValue={receipt?.detail} />}
+        {(attributes) => (
+          <textarea
+            {...attributes}
+            name="detail"
+            maxLength={2000}
+            defaultValue={receipt?.detail}
+            onChange={clearConsent}
+          />
+        )}
       </IntakeField>
       <fieldset>
         <legend>Proposed participants and roles</legend>
@@ -286,6 +329,7 @@ export function EvidenceIntakeFields({
           label="Your proposed role"
           initial={initial?.roles.submitter ?? null}
           errors={errors}
+          onFieldChange={clearConsent}
         />
         <IntakeField
           name="collaborators"
@@ -301,7 +345,10 @@ export function EvidenceIntakeFields({
               {...attributes}
               name="collaborators"
               value={collaborators}
-              onChange={(event) => setCollaborators(event.target.value)}
+              onChange={(event) => {
+                setCollaborators(event.target.value);
+                clearConsent();
+              }}
             />
           )}
         </IntakeField>
@@ -317,6 +364,7 @@ export function EvidenceIntakeFields({
               label={`Proposed role for GitHub ID ${id}`}
               initial={initial?.roles.collaborators[id] ?? null}
               errors={errors}
+              onFieldChange={clearConsent}
             />
           </fieldset>
         ))}
@@ -329,7 +377,10 @@ export function EvidenceIntakeFields({
               {...attributes}
               name="periodKind"
               value={periodKind}
-              onChange={(event) => setPeriodKind(event.target.value as EvidencePeriod["kind"])}
+              onChange={(event) => {
+                setPeriodKind(event.target.value as EvidencePeriod["kind"]);
+                clearConsent();
+              }}
             >
               <option value="unknown">Unknown</option>
               <option value="date">One known date</option>
@@ -345,6 +396,7 @@ export function EvidenceIntakeFields({
                 name="periodDate"
                 type="date"
                 defaultValue={initial?.period.kind === "date" ? initial.period.date : ""}
+                onChange={clearConsent}
               />
             )}
           </IntakeField>
@@ -358,6 +410,7 @@ export function EvidenceIntakeFields({
                   name="periodStart"
                   type="date"
                   defaultValue={initial?.period.kind === "interval" ? initial.period.start : ""}
+                  onChange={clearConsent}
                 />
               )}
             </IntakeField>
@@ -368,6 +421,7 @@ export function EvidenceIntakeFields({
                   name="periodEnd"
                   type="date"
                   defaultValue={initial?.period.kind === "interval" ? initial.period.end : ""}
+                  onChange={clearConsent}
                 />
               )}
             </IntakeField>
@@ -382,7 +436,10 @@ export function EvidenceIntakeFields({
               {...attributes}
               name="sourceUseState"
               value={sourceUseState}
-              onChange={(event) => setSourceUseState(event.target.value as "unresolved" | "declared")}
+              onChange={(event) => {
+                setSourceUseState(event.target.value as "unresolved" | "declared");
+                clearConsent();
+              }}
             >
               <option value="unresolved">Unresolved — I cannot yet establish a basis</option>
               <option value="declared">I can describe a source-use basis</option>
@@ -397,6 +454,7 @@ export function EvidenceIntakeFields({
                 name="sourceUseStatement"
                 maxLength={1000}
                 defaultValue={initial?.sourceUseBasis.state === "declared" ? initial.sourceUseBasis.statement : ""}
+                onChange={clearConsent}
               />
             )}
           </IntakeField>
@@ -417,7 +475,16 @@ export function EvidenceIntakeFields({
         }
         errors={errors}
       >
-        {(attributes) => <input {...attributes} name="consent" type="checkbox" disabled={!selectedTerms} />}
+        {(attributes) => (
+          <input
+            {...attributes}
+            name="consent"
+            type="checkbox"
+            disabled={!selectedTerms}
+            checked={Boolean(selectedTerms) && consentChecked}
+            onChange={(event) => setConsentChecked(event.target.checked)}
+          />
+        )}
       </IntakeField>
     </>
   );

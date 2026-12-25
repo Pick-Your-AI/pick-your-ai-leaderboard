@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CONTROLS_REQUEST_BODY_LIMIT,
   canAcceptEvidence,
   evidenceSubmissionInput,
   verifiedExternalTutorialTerms,
@@ -126,4 +127,86 @@ test("tutorial intake never exposes the ordinary acceptance affordance even with
     intakeEligibility: { state: "awaiting_review" },
   } as Receipt;
   assert.equal(canAcceptEvidence(receipt), false);
+});
+
+test("tutorial client enforces the 16,384-byte full request limit when duplicated roles exceed the server cap", () => {
+  const collaborators = Array.from({ length: 12 }, (_, index) => String(index + 2));
+  const role = "漢".repeat(200);
+  const patch: Record<string, string> = {
+    collaborators: collaborators.join(","),
+    submitterRoleChoice: "described",
+    submitterRole: role,
+  };
+  for (const id of collaborators) {
+    patch[`participantRole-${id}Choice`] = "described";
+    patch[`participantRole-${id}`] = role;
+  }
+  const result = evidenceSubmissionInput(form(patch), terms, "1", ["other"], tutorialTerms);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.errors.externalTutorial ?? "", /16,384-byte/);
+});
+
+test("evidence client checks the exact 16,384-byte boundary for create, amend and ordinary submissions", () => {
+  const collaborators = Array.from({ length: 11 }, (_, index) => String(index + 2));
+  const role = "漢".repeat(200);
+  const basePatch: Record<string, string> = {
+    collaborators: collaborators.join(","),
+    submitterRoleChoice: "described",
+    submitterRole: role,
+    detail: "x",
+  };
+  for (const id of collaborators) {
+    basePatch[`participantRole-${id}Choice`] = "described";
+    basePatch[`participantRole-${id}`] = role;
+  }
+  const createEnvelope = { kind: "evidence" } as const;
+  const baseForm = form(basePatch);
+  const baseline = evidenceSubmissionInput(baseForm, terms, "1", ["other"], tutorialTerms, createEnvelope);
+  assert.equal(baseline.ok, true);
+  if (!baseline.ok) return;
+  const baselineJson = JSON.stringify({ ...createEnvelope, ...baseline.value });
+  const baselineBytes = new TextEncoder().encode(baselineJson).byteLength;
+  const exactDetail = "x".repeat(1 + (CONTROLS_REQUEST_BODY_LIMIT - baselineBytes));
+  const exactForm = form({ ...basePatch, detail: exactDetail });
+  const exactCreate = evidenceSubmissionInput(exactForm, terms, "1", ["other"], tutorialTerms, createEnvelope);
+  assert.equal(exactCreate.ok, true);
+  if (exactCreate.ok) {
+    const exactJson = JSON.stringify({ ...createEnvelope, ...exactCreate.value });
+    assert.equal(new TextEncoder().encode(exactJson).byteLength, CONTROLS_REQUEST_BODY_LIMIT);
+  }
+  const overForm = form({ ...basePatch, detail: exactDetail + "x" });
+  const overCreate = evidenceSubmissionInput(overForm, terms, "1", ["other"], tutorialTerms, createEnvelope);
+  assert.equal(overCreate.ok, false);
+  if (!overCreate.ok) assert.match(overCreate.errors.externalTutorial ?? "", /16,384-byte/);
+
+  const amendBaseEnv = { version: 3, reason: "" };
+  const amendBase = evidenceSubmissionInput(baseForm, terms, "1", ["other"], tutorialTerms, amendBaseEnv);
+  assert.equal(amendBase.ok, true);
+  if (!amendBase.ok) return;
+  const amendBaseJson = JSON.stringify({ ...amendBaseEnv, ...amendBase.value });
+  const amendBaseBytes = new TextEncoder().encode(amendBaseJson).byteLength;
+  const exactReason = "r".repeat(CONTROLS_REQUEST_BODY_LIMIT - amendBaseBytes);
+  const exactAmendEnv = { version: 3, reason: exactReason };
+  const exactAmend = evidenceSubmissionInput(baseForm, terms, "1", ["other"], tutorialTerms, exactAmendEnv);
+  assert.equal(exactAmend.ok, true);
+  const overAmendEnv = { version: 3, reason: exactReason + "r" };
+  const overAmend = evidenceSubmissionInput(baseForm, terms, "1", ["other"], tutorialTerms, overAmendEnv);
+  assert.equal(overAmend.ok, false);
+  if (!overAmend.ok) assert.match(overAmend.errors.externalTutorial ?? "", /16,384-byte/);
+
+  const ordinaryPeers = Array.from({ length: 20 }, (_, index) => String(index + 2));
+  const ordinaryPatch: Record<string, string> = {
+    externalTutorial: "",
+    collaborators: ordinaryPeers.join(","),
+    submitterRoleChoice: "described",
+    submitterRole: role,
+    detail: "漢".repeat(2000),
+  };
+  for (const id of ordinaryPeers) {
+    ordinaryPatch[`participantRole-${id}Choice`] = "described";
+    ordinaryPatch[`participantRole-${id}`] = role;
+  }
+  const overOrdinary = evidenceSubmissionInput(form(ordinaryPatch), terms, "1", ["other"], tutorialTerms);
+  assert.equal(overOrdinary.ok, false);
+  if (!overOrdinary.ok) assert.match(overOrdinary.errors.detail ?? "", /16,384-byte/);
 });
