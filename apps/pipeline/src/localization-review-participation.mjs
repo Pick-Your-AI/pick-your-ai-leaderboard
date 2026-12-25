@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { localizationReviewNormalizationVersion } from "@pick-your-ai/github";
+import { materializeEvidenceMetadata } from "./evidence-metadata.mjs";
 
 const fail = () => {
   throw new Error("localization_review_source_unverified");
@@ -173,6 +174,15 @@ export function materializeLocalizationReviews(entries, policies, digest) {
   const output = empty();
   const merges = new Map();
   const units = new Set();
+  const documentHashes = new Map();
+  const documentHashFor = (entry) => {
+    let hash = documentHashes.get(entry);
+    if (hash === undefined) {
+      hash = digest(entry.document);
+      documentHashes.set(entry, hash);
+    }
+    return hash;
+  };
   for (const entry of entries) {
     const proof = entry.document.localizationMergeSource;
     if (!proof || !entry.selectedCurrentState || entry.relationshipPairFactHashes !== undefined) continue;
@@ -226,7 +236,7 @@ export function materializeLocalizationReviews(entries, policies, digest) {
       const canonicalKey = "gh:" + digest([localizationReviewNormalizationVersion, ...unitKey, review.reviewId]);
       const id = "gh:" + digest(["fact", canonicalKey]);
       const observedAt = [merge.observedAt, review.observedAt].sort().at(-1);
-      output.facts.push({
+      const fact = {
         id,
         canonicalKey,
         metricId: "localization",
@@ -246,7 +256,8 @@ export function materializeLocalizationReviews(entries, policies, digest) {
         eventContext: structuredClone(original.fact.eventContext),
         currentContext: structuredClone(original.fact.currentContext),
         rawState: "merged_locale_review_participation:" + unit.locale + ":" + unit.category,
-      });
+      };
+      output.facts.push(fact);
       output.evidence.push({
         artifact: structuredClone(original.evidence.artifact),
         contribution: {
@@ -268,11 +279,12 @@ export function materializeLocalizationReviews(entries, policies, digest) {
         occurredAt: merge.mergedAt,
         sourceRevision: merge.mergeRevision,
         sourceRevisionUrl: original.evidence.sourceRevisionUrl,
+        ...materializeEvidenceMetadata(original.evidence, fact),
       });
       output.capture.bindings.push({
         factId: id,
-        merge: { factKey: mergeEntry.source.factKey, documentHash: digest(mergeEntry.document) },
-        review: { factKey: entry.source.factKey, documentHash: digest(entry.document) },
+        merge: { factKey: mergeEntry.source.factKey, documentHash: documentHashFor(mergeEntry) },
+        review: { factKey: entry.source.factKey, documentHash: documentHashFor(entry) },
       });
     }
   }
@@ -316,6 +328,18 @@ export function captureLocalizationReviewAuthorization(authorization) {
  */
 export function assertLocalizationReviewCapture(capture, rows, policies, digest) {
   validateCapture(capture, rows.length * 32);
+  // Index retained rows once by (fact_key, document_hash) while preserving
+  // first-match selection and cross-family conflict detection.
+  const rowsBySource = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([row.fact_key, row.document_hash]);
+    const existing = rowsBySource.get(key);
+    if (existing === undefined) {
+      rowsBySource.set(key, { first: row, families: new Set([row.family]) });
+    } else {
+      existing.families.add(row.family);
+    }
+  }
   const selected = new Map();
   for (const binding of capture.bindings) {
     for (const [role, family] of [
@@ -323,14 +347,18 @@ export function assertLocalizationReviewCapture(capture, rows, policies, digest)
       ["review", "reviews"],
     ]) {
       const source = binding[role];
-      const matches = rows.filter(
-        (row) => row.fact_key === source.factKey && row.document_hash === source.documentHash,
-      );
-      if (!matches.length || matches.some((row) => row.family !== family)) fail();
-      const row = matches[0];
+      const indexed = rowsBySource.get(JSON.stringify([source.factKey, source.documentHash]));
+      if (indexed === undefined || indexed.families.size !== 1 || !indexed.families.has(family)) fail();
+      const row = indexed.first;
       if (row.document.localizationReviewNormalizationVersion !== localizationReviewNormalizationVersion) fail();
+      const existing = selected.get(source.factKey);
+      if (existing !== undefined) {
+        if (existing.family !== family || existing.documentHash !== source.documentHash) fail();
+        continue;
+      }
       selected.set(source.factKey, {
         document: row.document,
+        documentHash: source.documentHash,
         family,
         source: { factKey: source.factKey },
         selectedCurrentState: true,

@@ -3,6 +3,12 @@ import test from "node:test";
 import { join } from "node:path";
 import { createPipeline } from "../src/index.mjs";
 import { createGithubCollectionSource } from "../src/github-source.mjs";
+import { AggregateExplanationStore, buildAggregateExplanation } from "../src/aggregate-explanations.mjs";
+import {
+  assertLocalizationReviewCapture,
+  materializeLocalizationReviews,
+} from "../src/localization-review-participation.mjs";
+import { normalizationDocumentVersion } from "../src/private-attribution.mjs";
 import { comparisonHash } from "../../controls/src/policy-comparison.mjs";
 import { record as recordControlsDecision } from "../../controls/src/store.mjs";
 import { localizationReviewRequest } from "../../controls/src/localization-review.mjs";
@@ -271,6 +277,8 @@ test("native locale reviewer credit joins first review and merge before independ
   assert.ok(proof);
   assert.equal(proof.sourceRevision, h.fixture.after);
   assert.equal(proof.occurredAt, h.fixture.parent.merged_at);
+  const original = facts.find((fact) => fact.id === proof.contribution.contributionId);
+  assert.ok(original);
   const authorProof = first.read.selected.portfolioEvidence.find(
     (entry) =>
       entry.contribution.metricIds.includes("localization") &&
@@ -278,6 +286,13 @@ test("native locale reviewer credit joins first review and merge before independ
       entry.contribution.reasonCodes.includes("locale:fr"),
   );
   assert.ok(authorProof);
+  assert.ok(proof.evidenceMetadata);
+  assert.equal(proof.evidenceMetadata.schemaVersion, "leaderboard-evidence/v1");
+  assert.equal(proof.evidenceMetadata.artifactTitle, authorProof.evidenceMetadata?.artifactTitle ?? null);
+  assert.equal(proof.evidenceMetadata.activityState, "observed");
+  assert.equal(proof.evidenceMetadata.acceptedAt, null);
+  assert.equal(proof.evidenceMetadata.sourceOccurredAt, h.fixture.parent.merged_at);
+  assert.equal(proof.evidenceMetadata.observedAt, original.observedAt);
   await acceptReviewer(h, authorProof, { id: "synthetic-copied-author-target" });
   const copied = await publish(h);
   assert.equal(localeFacts(copied.frozen).filter((fact) => fact.state === "qualified").length, 0);
@@ -290,7 +305,6 @@ test("native locale reviewer credit joins first review and merge before independ
   assert.equal(qualified[0].acceptedBy, "303");
   assert.equal(qualified[0].occurredAt, h.fixture.parent.merged_at);
   assert.equal(qualified[0].acceptedAt, new Date(decision.at).toISOString());
-  const original = facts.find((fact) => fact.id === proof.contribution.contributionId);
   assert.equal(qualified[0].recognitionSourceFactId, original.id);
   assert.equal(
     qualified[0].id,
@@ -300,6 +314,22 @@ test("native locale reviewer credit joins first review and merge before independ
     qualified[0].canonicalKey,
     "gh:" + comparisonHash(["recognized-unit", "localization", original.canonicalKey, original.actorId]),
   );
+  const acceptedPortfolio = accepted.read.selected.portfolioEvidence.find(
+    (entry) => entry.contribution.contributionId === qualified[0].id,
+  );
+  const acceptedBoard = accepted.read.selected.evidence.find(
+    (entry) => entry.contribution.contributionId === qualified[0].id,
+  );
+  for (const publicEntry of [acceptedPortfolio, acceptedBoard]) {
+    assert.ok(publicEntry);
+    assert.ok(publicEntry.evidenceMetadata);
+    assert.equal(publicEntry.evidenceMetadata.artifactTitle, authorProof.evidenceMetadata?.artifactTitle ?? null);
+    assert.equal(publicEntry.evidenceMetadata.sourceAction, "recognition_accepted");
+    assert.equal(publicEntry.evidenceMetadata.activityState, "accepted");
+    assert.equal(publicEntry.evidenceMetadata.sourceOccurredAt, h.fixture.parent.merged_at);
+    assert.equal(publicEntry.evidenceMetadata.observedAt, qualified[0].observedAt);
+    assert.equal(publicEntry.evidenceMetadata.acceptedAt, new Date(decision.at).toISOString());
+  }
   const positiveRows = accepted.read.selected.rows.filter((row) => row.result.value > 0);
   assert.deepEqual(
     positiveRows.map((row) => [row.actorId, row.result.value]),
@@ -570,4 +600,294 @@ test("author-only configuration preserves the existing output and does not enrol
     assert.equal(row.document.localizationMergeSource, undefined);
     assert.equal(row.document.localizationReviewSource, undefined);
   }
+});
+
+function predecessorLocalizationBaseSignature(config) {
+  const policySignature = comparisonHash([
+    "current-state-selection-v2",
+    "synthetic",
+    config.policies.map((entry) => entry.signature),
+    { documentation: config.documentationPolicies ?? [], research: config.researchPolicies ?? [] },
+  ]);
+  const documentationSignature = comparisonHash([
+    "documentation-locales/v2",
+    comparisonHash([normalizationDocumentVersion, policySignature]),
+  ]);
+  const verifiedMerge = comparisonHash(["verified-default-branch-merge-pins/v1", documentationSignature]);
+  const project = comparisonHash(["project-membership-context/v2", verifiedMerge, []]);
+  return comparisonHash([
+    "pipeline-issue-transfer/v1",
+    comparisonHash(["github-issue-transfer-admission/v1", project]),
+  ]);
+}
+
+test("retained pre-upgrade locale publication survives upgrade with identical reviewer-enabled policy", async (t) => {
+  const h = await localeReviewerHarness(t);
+  const first = await publish(h);
+  const authorProof = first.read.selected.portfolioEvidence.find(
+    (entry) =>
+      entry.contribution.metricIds.includes("localization") &&
+      entry.contribution.actorId === "101" &&
+      entry.contribution.roles.includes("author") &&
+      entry.contribution.reasonCodes.includes("locale:fr"),
+  );
+  assert.ok(authorProof);
+  const binding = h.config.recognitionBindings[0];
+  h.controlsStore.transaction((state) => {
+    const request = {
+      id: "synthetic-preupgrade-author-acceptance",
+      version: 0,
+      kind: "evidence",
+      status: "accepted",
+      owner: "101",
+      category: binding.category,
+      scope: binding.scope,
+      policyVersion: binding.policyVersion,
+      locator: localizationReviewUrl,
+      collaborators: {},
+      history: [],
+    };
+    recordControlsDecision(state, request, "303", "accepted", Date.parse(h.fixture.at(0.5)), {
+      policyVersion: binding.policyVersion,
+      localization: {
+        ...binding.localization,
+        targetFactId: authorProof.contribution.contributionId,
+        sourceRevision: authorProof.sourceRevision,
+      },
+      evidenceRequest: localizationReviewRequest(request),
+    });
+    state.requests[request.id] = request;
+    attachSyntheticEvidenceState(state);
+  });
+  const cutoff = new Date().toISOString();
+  const initial = await publish(h, { cutoff });
+  // Rewrite persisted normalization rows, frozen input, explanation, and receipt
+  // to the exact pre-upgrade main format (predecessor signature namespace, no
+  // localizationReviewNormalizationVersion, no localizationReviewEvidence).
+  const predecessorBase = predecessorLocalizationBaseSignature(h.config);
+  const predecessorReview = comparisonHash([components.github.reviewSourceNormalizationVersion, predecessorBase]);
+  const rows = await sourceRows(h);
+  const hashMap = new Map();
+  const predecessorRows = [];
+  for (const row of rows) {
+    const document = structuredClone(row.document);
+    delete document.localizationReviewNormalizationVersion;
+    delete document.localizationMergeSource;
+    delete document.localizationReviewSource;
+    const oldHash = comparisonHash(document);
+    const oldSignature = row.family === "reviews" ? predecessorReview : predecessorBase;
+    assert.notEqual(oldSignature, row.policy_signature);
+    hashMap.set(row.document_hash, { factKey: row.fact_key, oldHash, oldSignature, document });
+    predecessorRows.push({ factKey: row.fact_key, oldHash, oldSignature, document });
+    await h.db.query(
+      "UPDATE leaderboard_pipeline.normalizations SET policy_signature=$2,document=$3::jsonb,document_hash=$4 " +
+        "WHERE fact_key=$1 AND policy_signature=$5",
+      [row.fact_key, oldSignature, JSON.stringify(document), oldHash, row.policy_signature],
+    );
+  }
+  const rewriteAuth = (authorization) => {
+    delete authorization.localizationReviewEvidence;
+    authorization.identityEvidence.normalizationHashes = authorization.identityEvidence.normalizationHashes
+      .map((hash) => hashMap.get(hash)?.oldHash ?? hash)
+      .sort();
+    if (authorization.identityEvidence.normalizationSources) {
+      authorization.identityEvidence.normalizationSources = authorization.identityEvidence.normalizationSources.map(
+        (entry) => ({
+          ...entry,
+          documentHash: hashMap.get(entry.documentHash)?.oldHash ?? entry.documentHash,
+        }),
+      );
+    }
+  };
+  const frozen = (
+    await h.db.query("SELECT document FROM leaderboard_pipeline.frozen_inputs WHERE snapshot_id=$1", [
+      initial.publication.snapshotId,
+    ])
+  ).rows[0].document;
+  frozen.frozen.facts = frozen.frozen.facts.filter(
+    (fact) => !(fact.metricId === "localization" && fact.role === "reviewer"),
+  );
+  rewriteAuth(frozen.identityAuthorization);
+  await h.db.query(
+    "UPDATE leaderboard_pipeline.frozen_inputs SET document=$2::jsonb,document_hash=$3 WHERE snapshot_id=$1",
+    [initial.publication.snapshotId, JSON.stringify(frozen), comparisonHash(frozen)],
+  );
+  const capture = {
+    input: frozen.frozen,
+    scope: frozen.engineScope,
+    policies: frozen.policies.map((entry) => entry.policy),
+    aggregates: frozen.policies.map((entry) =>
+      components.metrics.aggregateMetric(frozen.frozen, entry.policy, frozen.engineScope),
+    ),
+    snapshot: { snapshotId: initial.publication.snapshotId, revision: initial.publication.revision },
+    authorization: frozen.identityAuthorization,
+  };
+  const explanationStore = new AggregateExplanationStore(h.controlsStore);
+  const before = explanationStore.read(initial.publication.snapshotId).document;
+  const explanation = buildAggregateExplanation(capture, {
+    scopeKey: before.scopeKey,
+    computationVersion: before.snapshot.computationVersion,
+  });
+  const explanationHash = comparisonHash(explanation);
+  h.controlsStore.db
+    .prepare("UPDATE pipeline_aggregate_explanations SET document=?,digest=? WHERE snapshot_id=?")
+    .run(JSON.stringify(explanation), explanationHash, initial.publication.snapshotId);
+  const receipt = (
+    await h.db.query("SELECT receipt_id,document FROM leaderboard_pipeline.receipts WHERE kind='snapshot_published'")
+  ).rows.find((entry) => entry.document.snapshotId === initial.publication.snapshotId);
+  receipt.document.comparisonInputHash = comparisonHash(capture);
+  await h.db.query("UPDATE leaderboard_pipeline.receipts SET document=$2::jsonb,document_hash=$3 WHERE receipt_id=$1", [
+    receipt.receipt_id,
+    JSON.stringify(receipt.document),
+    comparisonHash(receipt.document),
+  ]);
+  h.controlsStore.transaction((state) => {
+    for (const confirmation of [
+      state.pipelinePublications[initial.publication.snapshotId],
+      ...Object.values(state.pipelineHeads),
+    ]) {
+      if (confirmation.snapshotId !== initial.publication.snapshotId) continue;
+      confirmation.aggregateExplanationHash = explanationHash;
+    }
+  });
+  await h.runtime.stop();
+  await h.reopenDatabase();
+  const reopenedControls = new components.controls.ControlStore(join(h.directory, "controls.sqlite"));
+  h.runtime = await createPipeline({ ...h.options, controlsStore: reopenedControls });
+  t.after(async () => {
+    await h.runtime.stop();
+    reopenedControls.close();
+  });
+  // Pinned read of pre-upgrade snapshot succeeds with HTTP 200 under identical policy.
+  const restored = await currentRead(h.runtime, initial.publication.snapshotId);
+  assert.ok(restored);
+  const boardUrl = "/api/v1/boards?metric=localization&snapshot=" + encodeURIComponent(initial.publication.snapshotId);
+  const pinnedResponse = await h.runtime.app.inject(boardUrl);
+  assert.equal(pinnedResponse.statusCode, 200, pinnedResponse.body);
+  const restoredExplanation = await h.runtime.aggregateExplanations.read(initial.publication.snapshotId);
+  assert.equal(restoredExplanation.document.authorization.localizationReviewEvidence, undefined);
+  // Publishing a fresh post-upgrade snapshot coexists with preserved predecessor rows.
+  const freshCutoff = new Date(Date.parse(cutoff) + 1000).toISOString();
+  const upgraded = await publish(h, { cutoff: freshCutoff });
+  assert.equal(upgraded.frozen.identityAuthorization.localizationReviewEvidence.schemaVersion, nativeVersion);
+  const pinnedAfterUpgrade = await h.runtime.app.inject(boardUrl);
+  assert.equal(pinnedAfterUpgrade.statusCode, 200, pinnedAfterUpgrade.body);
+  const allRows = await sourceRows(h);
+  for (const pred of predecessorRows) {
+    const retained = allRows.find(
+      (entry) => entry.fact_key === pred.factKey && entry.policy_signature === pred.oldSignature,
+    );
+    assert.ok(retained);
+    assert.deepEqual(retained.document, pred.document);
+  }
+  // Security fence: a pre-upgrade snapshot without localizationReviewEvidence
+  // must reject a row carrying localizationReviewNormalizationVersion even when
+  // hashes are updated consistently.
+  const tamperedRow = predecessorRows[0];
+  const tamperedDoc = { ...tamperedRow.document, localizationReviewNormalizationVersion: nativeVersion };
+  const tamperedHash = comparisonHash(tamperedDoc);
+  await h.db.query(
+    "UPDATE leaderboard_pipeline.normalizations SET document=$2::jsonb,document_hash=$3 " +
+      "WHERE fact_key=$1 AND policy_signature=$4",
+    [tamperedRow.factKey, JSON.stringify(tamperedDoc), tamperedHash, tamperedRow.oldSignature],
+  );
+  const swapTamperedHash = (authorization) => {
+    authorization.identityEvidence.normalizationHashes = authorization.identityEvidence.normalizationHashes
+      .map((hash) => (hash === tamperedRow.oldHash ? tamperedHash : hash))
+      .sort();
+    if (authorization.identityEvidence.normalizationSources) {
+      authorization.identityEvidence.normalizationSources = authorization.identityEvidence.normalizationSources.map(
+        (entry) => (entry.factKey === tamperedRow.factKey ? { ...entry, documentHash: tamperedHash } : entry),
+      );
+    }
+  };
+  swapTamperedHash(frozen.identityAuthorization);
+  await h.db.query(
+    "UPDATE leaderboard_pipeline.frozen_inputs SET document=$2::jsonb,document_hash=$3 WHERE snapshot_id=$1",
+    [initial.publication.snapshotId, JSON.stringify(frozen), comparisonHash(frozen)],
+  );
+  const tamperedExplanation = buildAggregateExplanation(
+    { ...capture, authorization: frozen.identityAuthorization },
+    { scopeKey: before.scopeKey, computationVersion: before.snapshot.computationVersion },
+  );
+  const tamperedExplanationHash = comparisonHash(tamperedExplanation);
+  reopenedControls.db
+    .prepare("UPDATE pipeline_aggregate_explanations SET document=?,digest=? WHERE snapshot_id=?")
+    .run(JSON.stringify(tamperedExplanation), tamperedExplanationHash, initial.publication.snapshotId);
+  reopenedControls.transaction((state) => {
+    for (const confirmation of [
+      state.pipelinePublications[initial.publication.snapshotId],
+      ...Object.values(state.pipelineHeads),
+    ]) {
+      if (confirmation.snapshotId !== initial.publication.snapshotId) continue;
+      confirmation.aggregateExplanationHash = tamperedExplanationHash;
+    }
+  });
+  await assert.rejects(
+    currentRead(h.runtime, initial.publication.snapshotId),
+    /localization_review_normalization_obsolete/,
+  );
+});
+
+test("retained capture validation indexes rows once, reuses digests, and keeps family conflict checks", async (t) => {
+  const h = await localeReviewerHarness(t);
+  const published = await publish(h);
+  const capture = published.frozen.identityAuthorization.localizationReviewEvidence;
+  assert.equal(capture.bindings.length, 2);
+  const rows = await sourceRows(h);
+  const mergeRow = rows.find((row) => row.fact_key === capture.bindings[0].merge.factKey);
+  const reviewRow = rows.find((row) => row.fact_key === capture.bindings[0].review.factKey);
+  assert.ok(mergeRow && reviewRow);
+  const docHashCalls = new Map();
+  const countingDigest = (value) => {
+    if (value === mergeRow.document || value === reviewRow.document) {
+      docHashCalls.set(value, (docHashCalls.get(value) ?? 0) + 1);
+    }
+    return comparisonHash(value);
+  };
+  const entries = [
+    {
+      document: mergeRow.document,
+      family: "pull_requests",
+      source: { factKey: mergeRow.fact_key },
+      selectedCurrentState: true,
+      reviewSequenceObserved: true,
+    },
+    {
+      document: reviewRow.document,
+      family: "reviews",
+      source: { factKey: reviewRow.fact_key },
+      selectedCurrentState: true,
+      reviewSequenceObserved: true,
+    },
+  ];
+  const firstRun = materializeLocalizationReviews(entries, h.config.documentationPolicies, countingDigest);
+  assert.deepEqual(firstRun.capture, capture);
+  assert.equal(docHashCalls.get(mergeRow.document), 1);
+  assert.equal(docHashCalls.get(reviewRow.document), 1);
+  // A subsequent invocation recomputes hashes rather than reusing cross-call state.
+  const secondRun = materializeLocalizationReviews(entries, h.config.documentationPolicies, countingDigest);
+  assert.deepEqual(secondRun.capture, capture);
+  assert.equal(docHashCalls.get(mergeRow.document), 2);
+  assert.equal(docHashCalls.get(reviewRow.document), 2);
+  // Extra unrelated rows + duplicate same-family row preserve first-match selection.
+  const paddedRows = [
+    mergeRow,
+    { ...mergeRow, policy_signature: "0".repeat(64) },
+    reviewRow,
+    ...Array.from({ length: 500 }, (_, index) => ({
+      fact_key: comparisonHash(["unrelated-row", index]),
+      document_hash: comparisonHash(["unrelated-doc", index]),
+      family: "issues",
+      document: { facts: [], actors: [], evidence: [], reasons: [] },
+    })),
+  ];
+  const restored = assertLocalizationReviewCapture(capture, paddedRows, h.config.documentationPolicies, comparisonHash);
+  assert.deepEqual(restored.capture, capture);
+  // Conflicting family sharing (fact_key, document_hash) fails closed.
+  const conflictingRows = [mergeRow, { ...mergeRow, family: "reviews" }, reviewRow];
+  assert.throws(
+    () => assertLocalizationReviewCapture(capture, conflictingRows, h.config.documentationPolicies, comparisonHash),
+    /localization_review_source_unverified/,
+  );
 });
