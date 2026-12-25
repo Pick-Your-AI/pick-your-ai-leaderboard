@@ -204,7 +204,7 @@ test("a failed wall retains only its dated snapshot reference and retries the fr
     await expect(actor).toBeVisible();
     api.next();
     api.fail();
-    await page.getByRole("button", { name: "Recheck current publication controls" }).click();
+    await page.getByRole("button", { name: "Recheck controls" }).click();
     await expect(page.getByText("PUBLIC READ LOST — DISPLAY CLEARED", { exact: true })).toBeVisible();
     const error = page.getByRole("alert");
     await expect(error.getByRole("heading", { name: "Last verified snapshot", exact: true })).toBeVisible();
@@ -288,6 +288,77 @@ test("a response rejected by the registry cannot replace the last verified snaps
   }
 });
 
+for (const code of ["cursor_expired_refetch", "cursor_policy_changed_refetch"] as const) {
+  test(`${code} lets keyboard users restart the same snapshot under current controls`, async ({ page }) => {
+    const api = await evidenceService(page);
+    try {
+      await page.goto(`${selectedBoard}&snapshot=api-1&tz=Australia%2FSydney`);
+      const next = page.getByRole("link", { name: "Next cursor page", exact: true });
+      await expect(next).toBeVisible();
+      api.next();
+      if (code === "cursor_policy_changed_refetch") {
+        // The service rejects the issued cursor after a change to publication controls.
+        api.suppress();
+      } else {
+        // The fixture service clock is fixed. Model expiry only on the continuation request.
+        await page.route("**/api/v1/boards?**", (route) =>
+          new URL(route.request().url()).searchParams.has("cursor")
+            ? route.fulfill({ status: 410, json: { error: code } })
+            : route.fallback(),
+        );
+      }
+      await next.focus();
+      await page.keyboard.press("Enter");
+      const error = page.getByRole("alert");
+      await expect(error).toContainText(code);
+      await expect(error).not.toContainText("withdrawn");
+      await expect(error.getByRole("button", { name: "Retry this selection" })).toHaveCount(0);
+      await expect(page.getByRole("table")).toHaveCount(0);
+      const restart = error.getByRole("link", { name: "First page of this snapshot", exact: true });
+      await restart.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("region", { name: "Snapshot provenance" })).toContainText("api-1");
+      await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+      const first = api.calls.filter((url) => url.pathname.endsWith("/boards")).at(-1)!;
+      expect(first.searchParams.has("cursor")).toBe(false);
+      expect(Object.fromEntries(first.searchParams)).toMatchObject({
+        snapshot: "api-1",
+        repository: "repo-1",
+        workstream: "triage",
+        actors: "user",
+        metric: "pr_merged",
+        limit: "1",
+      });
+      expect(new URL(page.url()).searchParams.get("tz")).toBe("Australia/Sydney");
+      const rows = page.getByRole("table").getByRole("rowheader");
+      await expect(rows).toHaveText([code === "cursor_policy_changed_refetch" ? "Synthetic API B" : "Synthetic API A"]);
+    } finally {
+      await api.close();
+    }
+  });
+}
+
+test("a controls change during a CSV download offers a fresh first page at the displayed pin", async ({ page }) => {
+  const api = await evidenceService(page);
+  try {
+    await page.goto(`${selectedBoard}&snapshot=api-1`);
+    await page.getByRole("link", { name: "Next cursor page", exact: true }).click();
+    await expect(page.getByRole("rowheader")).toHaveText(["Synthetic API B"]);
+    api.next();
+    api.suppress();
+    await page.getByRole("button", { name: "Download current CSV page" }).click();
+    const error = page.getByRole("alert");
+    await expect(error).toContainText("cursor_policy_changed_refetch");
+    await expect(page.getByRole("table")).toHaveCount(0);
+    await error.getByRole("link", { name: "First page of this snapshot" }).click();
+    await expect(page.getByRole("region", { name: "Snapshot provenance" })).toContainText("api-1");
+    await expect(page.getByRole("rowheader")).toHaveText(["Synthetic API B"]);
+    expect(new URL(page.url()).searchParams.has("cursor")).toBe(false);
+  } finally {
+    await api.close();
+  }
+});
+
 test("an initially missing pinned snapshot has no invented data or previous receipt and can restart explicitly", async ({
   page,
 }) => {
@@ -296,6 +367,7 @@ test("an initially missing pinned snapshot has no invented data or previous rece
     await page.goto(`${selectedBoard}&snapshot=missing-snapshot`);
     const error = page.getByRole("alert");
     await expect(error.getByRole("heading", { name: "Selection expired or revoked", exact: true })).toBeVisible();
+    await expect(error.getByRole("link", { name: "First page of this snapshot" })).toHaveCount(0);
     await expect(error.getByRole("heading", { name: "Last verified snapshot", exact: true })).toHaveCount(0);
     await expect(page.getByRole("table")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Synthetic API A", exact: true })).toHaveCount(0);
@@ -317,4 +389,26 @@ test("an initially missing pinned snapshot has no invented data or previous rece
   } finally {
     await api.close();
   }
+});
+
+test("Retry keeps keyboard focus while a repeated failure is rechecked", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/v1/**", async (route) => {
+    reads += 1;
+    await route.fulfill({ status: 503, json: { error: "public_read_unavailable" } });
+  });
+  await page.goto("/contributors?ui=api");
+  const retry = page.getByRole("alert").getByRole("button", { name: "Retry this selection", exact: true });
+  await retry.focus();
+  const before = reads;
+  await page.keyboard.press("Enter");
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  await expect(page.getByText("Rechecking…")).toHaveCount(0);
+  await expect(retry).toBeFocused();
+  // The scheduled recheck must not take focus either.
+  const scheduled = reads;
+  await page.clock.runFor(20_000);
+  await expect.poll(() => reads).toBeGreaterThan(scheduled);
+  await expect(page.getByText("Rechecking…")).toHaveCount(0);
+  await expect(retry).toBeFocused();
 });
