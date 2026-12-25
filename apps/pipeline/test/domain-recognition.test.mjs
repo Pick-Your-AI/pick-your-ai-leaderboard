@@ -2559,6 +2559,7 @@ test("comparison revision authority retires only affected destination configurat
 
 for (const metric of ["performance", "regressions_prevented"]) {
   test(`${metric}: preceding authority stays retired through reopen and authorized recomputation`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(fixtureObservationTime) });
     const { harness, components, publicScope } = await import("./harness.mjs");
     const { createPipeline } = await import("../src/runtime.mjs");
     const s = comparisonRevisionScenario(metric);
@@ -2586,6 +2587,7 @@ for (const metric of ["performance", "regressions_prevented"]) {
     const h = await harness(t, {
       markerFreeConfig: true,
       dataMode: "public",
+      ...fixtureClock(t),
       payloads: [payload],
       defaultDeliveryNormalizationVersion,
       normalizerFactory: () => async () => domainNormalization(s.input),
