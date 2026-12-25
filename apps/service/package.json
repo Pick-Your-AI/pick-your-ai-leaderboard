@@ -21,11 +21,11 @@
   "dependencies": {
     "@pick-your-ai/contracts": "0.1.0",
     "@pick-your-ai/metrics": "0.1.0",
-    "fastify": "5.12.8"
+    "fastify": "5.12.10"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "7.0.2"
   }
 }

@@ -206,6 +206,58 @@ test("a public CSV download preserves UTF-8 and releases the shared reader", asy
   assert.equal(body.locked, false);
 });
 
+const downloadPage = (format, cursor = "&cursor=next.page") =>
+  exportPage(
+    "/api/v1",
+    selection(`?snapshot=s1${cursor}`),
+    format,
+    new AbortController().signal,
+    metricRegistryV1.metrics.find((metric) => metric.id === "pr_merged"),
+  );
+
+test("a cursor error cannot consume an export-sized response", async (t) => {
+  const { body, state } = source([new Uint8Array(4097), new Uint8Array(1)]);
+  t.mock.method(globalThis, "fetch", async () => new Response(body, { status: 410, headers: jsonHeaders }));
+  await assert.rejects(downloadPage("json"), failure("api_response_too_large"));
+  assert.equal(state.reads, 1);
+  assert.equal(state.cancelled, true);
+  assert.equal(body.locked, false);
+});
+
+for (const [format, code] of [
+  ["csv", "cursor_policy_changed_refetch"],
+  ["json", "cursor_expired_refetch"],
+]) {
+  test(`a ${format} download preserves a recoverable cursor failure`, async (t) => {
+    const { body } = source([new TextEncoder().encode(JSON.stringify({ error: code }))]);
+    t.mock.method(globalThis, "fetch", async () => new Response(body, { status: 410, headers: jsonHeaders }));
+    await assert.rejects(downloadPage(format), (error) => failure(code)(error) && error.status === 410);
+    assert.equal(body.locked, false);
+  });
+}
+
+for (const [label, content, headers, cursor, reads] of [
+  ["a snapshot revocation", '{"error":"snapshot_revoked"}', jsonHeaders, "&cursor=next.page", true],
+  ["malformed JSON", "{", jsonHeaders, "&cursor=next.page", true],
+  [
+    "a non-JSON response",
+    '{"error":"cursor_expired_refetch"}',
+    { "content-type": "text/csv" },
+    "&cursor=next.page",
+    false,
+  ],
+  ["a first page", '{"error":"cursor_expired_refetch"}', jsonHeaders, "", false],
+]) {
+  test(`an export 410 keeps the generic failure for ${label}`, async (t) => {
+    const { body, state } = source([new TextEncoder().encode(content)]);
+    t.mock.method(globalThis, "fetch", async () => new Response(body, { status: 410, headers }));
+    await assert.rejects(downloadPage("csv", cursor), failure("export_http_410"));
+    assert.equal(state.reads > 0, reads);
+    if (!reads) assert.equal(state.cancelled, true);
+    assert.equal(body.locked, false);
+  });
+}
+
 for (const invalid of ["server", "media_type", "actor_scope"]) {
   test(`an invalid export ${invalid} discards the body before reading`, async (t) => {
     const { body, state } = source([new TextEncoder().encode("private response")]);
