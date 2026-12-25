@@ -17,17 +17,19 @@ test.setTimeout(90_000);
 async function enterAccount(journey: ControlsJourney, actorId: string) {
   const user = await journey.open(actorId);
   const { page, context } = user;
-  const metrics = page.waitForResponse(
-    (response) => response.url() === journey.origin + "/api/v1/metrics" && response.request().method() === "GET",
-  );
-  const document = await page.goto(journey.origin + "/leaderboards?ui=api");
+  const [metrics, document] = await Promise.all([
+    page.waitForResponse(
+      (reply) => reply.url() === journey.origin + "/api/v1/metrics" && reply.request().method() === "GET",
+    ),
+    page.goto(journey.origin + "/leaderboards?ui=api"),
+  ]);
   expect(document?.status()).toBe(200);
   expect(document?.headers()["content-security-policy"]).toBe("frame-ancestors 'none'");
   await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
     "content",
     documentPolicyForApiBase("/api/v1"),
   );
-  expect((await metrics).status()).toBe(200);
+  expect(metrics.status()).toBe(200);
   await expect(page.getByRole("heading", { name: "Measures", exact: true })).toBeVisible();
   await expect(page.getByText("Loading current public data…", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -42,9 +44,10 @@ async function enterAccount(journey: ControlsJourney, actorId: string) {
   await login.focus();
   await expect(login).toBeFocused();
   const redirectsBefore = journey.authorizationRedirects.length;
-  const loginResponse = page.waitForResponse((response) => response.url() === journey.origin + "/controls/auth/login");
-  await page.keyboard.press("Enter");
-  const redirected = await loginResponse;
+  const [redirected] = await Promise.all([
+    page.waitForResponse((reply) => reply.url() === journey.origin + "/controls/auth/login"),
+    page.keyboard.press("Enter"),
+  ]);
   expect(redirected.status()).toBe(302);
   const bridge = new URL(redirected.headers().location!);
   expect(bridge.origin).toBe(journey.origin);
@@ -60,9 +63,10 @@ async function enterAccount(journey: ControlsJourney, actorId: string) {
   const choice = page.getByRole("link", { name: "Continue as synthetic account " + actorId, exact: true });
   await choice.focus();
   await expect(choice).toBeFocused();
-  const callback = page.waitForResponse((response) => new URL(response.url()).pathname === "/controls/auth/callback");
-  await page.keyboard.press("Enter");
-  const returned = await callback;
+  const [returned] = await Promise.all([
+    page.waitForResponse((reply) => new URL(reply.url()).pathname === "/controls/auth/callback"),
+    page.keyboard.press("Enter"),
+  ]);
   expect(returned.status()).toBe(303);
   expect(returned.headers().location).toBe(journey.origin + "/account");
   await expect(page).toHaveURL(journey.origin + "/account");
@@ -94,11 +98,13 @@ async function saveProfile(page: Page, bio: string) {
   await page.getByLabel("Bio (up to 500 characters)", { exact: true }).fill(bio);
   await page.getByLabel("Publish this optional profile", { exact: true }).check();
   await page.getByLabel("Replace my optional profile with these values", { exact: true }).check();
-  const saved = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/controls/profile" && response.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Save profile", exact: true }).click();
-  expect((await saved).status()).toBe(200);
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (reply) => new URL(reply.url()).pathname === "/controls/profile" && reply.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Save profile", exact: true }).click(),
+  ]);
+  expect(saved.status()).toBe(200);
   await expect(page.getByRole("status").filter({ hasText: "Service confirmed" })).toContainText(
     'Service confirmed: {"saved":true}',
   );
@@ -117,12 +123,13 @@ async function publicProjection(page: Page) {
 async function suppress(page: Page) {
   await page.getByRole("combobox", { name: "Display choice", exact: true }).selectOption("suppress");
   await page.getByLabel("Apply this choice to my account", { exact: true }).check();
-  const saved = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/controls/profile/suppression" && response.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Apply display preference", exact: true }).click();
-  const response = await saved;
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (reply) =>
+        new URL(reply.url()).pathname === "/controls/profile/suppression" && reply.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Apply display preference", exact: true }).click(),
+  ]);
   expect(response.status()).toBe(201);
   const receipt: { id: string; status: string; version: number } = await response.json();
   expect(receipt).toEqual({ id: expect.stringMatching(/^[a-f0-9-]{36}$/), status: "applied", version: 1 });
@@ -137,11 +144,12 @@ test("synthetic Controls login persists a correction receipt across SQLite reope
   const detail = "Synthetic private correction detail for this local journey only.";
   await page.getByRole("combobox", { name: "Request kind", exact: true }).selectOption("correction");
   await page.getByRole("textbox", { name: "Details", exact: true }).fill(detail);
-  const submitted = page.waitForResponse(
-    (response) => response.url() === journey.origin + "/controls/requests" && response.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Submit request", exact: true }).click();
-  const response = await submitted;
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (reply) => reply.url() === journey.origin + "/controls/requests" && reply.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Submit request", exact: true }).click(),
+  ]);
   expect(response.status()).toBe(201);
   const receipt: { id: string; status: string; version: number } = await response.json();
   expect(receipt).toEqual({ id: expect.stringMatching(/^[a-f0-9-]{36}$/), status: "pending", version: 1 });
@@ -176,11 +184,12 @@ test("synthetic Controls login persists a correction receipt across SQLite reope
   ).toHaveLength(1);
   expect(journey.exchanges).toEqual(["101"]);
 
-  const signedOut = page.waitForResponse(
-    (reply) => reply.url() === journey.origin + "/controls/logout" && reply.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
-  const logout = await signedOut;
+  const [logout] = await Promise.all([
+    page.waitForResponse(
+      (reply) => reply.url() === journey.origin + "/controls/logout" && reply.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Sign out", exact: true }).click(),
+  ]);
   expect(logout.status()).toBe(200);
   expect(await logout.json()).toEqual({ revoked: true });
   await expect(page.getByRole("status").filter({ hasText: "Session revoked." })).toHaveText("Session revoked.");
