@@ -219,7 +219,8 @@ export class RepositoryRetirementStore {
           "SELECT " +
             fields +
             " FROM leaderboard_ingestion.collection_erasure_batches" +
-            " WHERE operation_id=$1 AND status='erased' AND NOT source_facts_remaining LIMIT 1",
+            " WHERE operation_id=$1 AND status='erased' AND NOT source_facts_remaining" +
+            " ORDER BY completed_at DESC, batch_id DESC LIMIT 1",
           [value.operationId],
         )
       ).rows[0];

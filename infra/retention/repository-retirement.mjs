@@ -14,6 +14,7 @@ import {
 
 const schema = "repository-retirement-driver/v1";
 const hash = (value) => createHash("sha256").update(stableJSON(value)).digest("hex");
+const isHash = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const fail = (code) => {
   throw new Error(code);
 };
@@ -271,16 +272,19 @@ export async function advanceRepositoryRetirement(input, dependencies) {
     };
   };
 
-  const replayDerived = async (hint) => {
-    const receipt = await derived.eraseBatch(request, hint.batchId, hint.limit, authorizeRequest);
+  const verifyDerivedReceipt = (receipt, id) => {
     check(
-      receipt.schemaVersion === "pipeline-derived-retirement/v1" &&
+      receipt?.schemaVersion === "pipeline-derived-retirement/v1" &&
         receipt.operationId === request.operationId &&
         receipt.repositoryId === request.repositoryId &&
-        receipt.batchId === hint.batchId &&
-        receipt.manifestHash === hint.manifestHash &&
-        (!hint.receipt || hash(receipt) === hint.receipt.hash),
+        receipt.batchId === id &&
+        isHash(receipt.manifestHash),
     );
+  };
+  const replayDerived = async (hint) => {
+    const receipt = await derived.eraseBatch(request, hint.batchId, hint.limit, authorizeRequest);
+    verifyDerivedReceipt(receipt, hint.batchId);
+    check(receipt.manifestHash === hint.manifestHash && (!hint.receipt || hash(receipt) === hint.receipt.hash));
     return receipt;
   };
   const derivedResult = async (receipt) => {
@@ -301,7 +305,7 @@ export async function advanceRepositoryRetirement(input, dependencies) {
     if (found.batch) return derivedResult(await replayDerived(found.batch));
     try {
       const receipt = await derived.eraseBatch(request, id, derivedLimit, authorizeRequest);
-      check(receipt.operationId === request.operationId && receipt.batchId === id);
+      verifyDerivedReceipt(receipt, id);
       return derivedResult(receipt);
     } catch (error) {
       if (error?.message === "derived_batch_pending" || error?.message === "derived_scope_disposition_already_recorded")
@@ -392,19 +396,20 @@ export async function advanceRepositoryRetirement(input, dependencies) {
   );
   const unfinished = current.pending;
   if (unfinished) return sourceResult(await replaySource(unfinished), unfinished.limit);
-  if (current.terminal) return sourceResult(await replaySource(current.terminal), current.terminal.limit);
   let predecessor = null;
   if (resume.lastBatchId !== null) {
     check(current.batch !== null, "invalid_retirement_driver_cursor");
     const prior = await replaySource(current.batch);
-    if (prior.status !== "erased") return sourceResult(prior, current.batch.limit);
+    if (prior.status !== "erased" || !prior.sourceFactsRemaining) return sourceResult(prior, current.batch.limit);
     predecessor = sourceIdentity(prior, request, current.batch.limit);
+  } else if (current.terminal) {
+    return sourceResult(await replaySource(current.terminal), current.terminal.limit);
   }
   const id = batchId(operationHash, "source", predecessor);
   const target = await collection.readProgress(request, authorizeRequest, id);
   if (target.pending) return sourceResult(await replaySource(target.pending), target.pending.limit);
-  if (target.terminal) return sourceResult(await replaySource(target.terminal), target.terminal.limit);
   if (target.batch) return sourceResult(await replaySource(target.batch), target.batch.limit);
+  if (target.terminal) return sourceResult(await replaySource(target.terminal), target.terminal.limit);
   try {
     return sourceResult(await collection.eraseBatch(request, id, sourceLimit, authorizeRequest), sourceLimit);
   } catch (error) {

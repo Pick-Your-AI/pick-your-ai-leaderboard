@@ -131,7 +131,11 @@ recorded terminal disposition produces a retry/discovery result. Integrity error
 foreign operations and authorization failures remain errors.
 
 The returned cursor is a private resume hint, bound to the operation and exact
-checkpoint binding. Keep it to avoid replaying older progress. A lost cursor can
+checkpoint binding. Keep it to resume from its recorded batch without replaying
+earlier chain steps; once all pending source batches finish, a cursor whose
+`lastBatchId` names a terminal erased source batch replays that exact batch's
+receipt, while an uncursored terminal replay selects the latest completed
+terminal source batch (`completed_at DESC, batch_id DESC`). A lost cursor can
 start again: the driver replays its deterministic chain or discovers existing
 native work one metadata page per invocation. Each cursor reference must resolve
 to the same retained operation before any new fence is installed.

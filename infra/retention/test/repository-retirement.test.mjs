@@ -220,27 +220,44 @@ test("invalid limits, exact bindings, cursor references and data records leave a
     },
   });
   const cases = [
-    { ...h.input, sourceLimit: 0 },
-    { ...h.input, sourceLimit: 101 },
-    { ...h.input, sourceLimit: 1.5 },
-    { ...h.input, sourceLimit: null },
-    { ...h.input, derivedLimit: 0 },
-    { ...h.input, derivedLimit: 101 },
-    { ...h.input, derivedLimit: undefined },
-    { ...h.input, checkpointBinding: { ...h.binding, policyId: "_invalid-leading-character" } },
-    { ...h.input, checkpointBinding: { ...h.binding, operationId: "synthetic-other-operation" } },
-    { ...h.input, cursor: { ...cursorFor(h), extra: true } },
-    { ...h.input, cursor: cursorFor(h, { operationHash: "0".repeat(64) }) },
-    { ...h.input, cursor: cursorFor(h, { checkpointHash: "0".repeat(64) }) },
-    { ...h.input, cursor: cursorFor(h, { phase: "complete" }) },
-    { ...h.input, cursor: cursorFor(h, { phase: "source" }) },
-    { ...h.input, cursor: cursorFor(h, { scanAfter: "unknown" }) },
-    { ...h.input, cursor: cursorFor(h, { lastBatchId: "unknown" }) },
-    getter,
-    proxy,
+    [{ ...h.input, sourceLimit: 0 }, /^Error: invalid_erasure_batch$/],
+    [{ ...h.input, sourceLimit: 101 }, /^Error: invalid_erasure_batch$/],
+    [{ ...h.input, sourceLimit: 1.5 }, /^Error: invalid_erasure_batch$/],
+    [{ ...h.input, sourceLimit: null }, /^Error: invalid_erasure_batch$/],
+    [{ ...h.input, derivedLimit: 0 }, /^Error: invalid_derived_erasure_batch$/],
+    [{ ...h.input, derivedLimit: 101 }, /^Error: invalid_derived_erasure_batch$/],
+    [{ ...h.input, derivedLimit: undefined }, /^Error: invalid_derived_erasure_batch$/],
+    [
+      { ...h.input, checkpointBinding: { ...h.binding, policyId: "_invalid-leading-character" } },
+      /^Error: invalid_repository_checkpoint_retirement$/,
+    ],
+    [
+      { ...h.input, checkpointBinding: { ...h.binding, operationId: "synthetic-other-operation" } },
+      /^Error: retirement_checkpoint_operation_conflict$/,
+    ],
+    [{ ...h.input, cursor: { ...cursorFor(h), extra: true } }, /^Error: invalid_retirement_driver_input$/],
+    [
+      { ...h.input, cursor: cursorFor(h, { operationHash: "0".repeat(64) }) },
+      /^Error: invalid_retirement_driver_cursor$/,
+    ],
+    [
+      { ...h.input, cursor: cursorFor(h, { checkpointHash: "0".repeat(64) }) },
+      /^Error: invalid_retirement_driver_cursor$/,
+    ],
+    [{ ...h.input, cursor: cursorFor(h, { phase: "complete" }) }, /^Error: invalid_retirement_driver_cursor$/],
+    [{ ...h.input, cursor: cursorFor(h, { phase: "source" }) }, /^Error: invalid_retirement_driver_cursor$/],
+    [{ ...h.input, cursor: cursorFor(h, { scanAfter: "unknown" }) }, /^Error: invalid_retirement_driver_cursor$/],
+    [
+      { ...h.input, cursor: cursorFor(h, { mode: "discover", scanAfter: "unknown" }) },
+      /^Error: invalid_retirement_driver_cursor$/,
+    ],
+    [{ ...h.input, cursor: cursorFor(h, { lastBatchId: "unknown" }) }, /^Error: invalid_retirement_driver_cursor$/],
+    [{ ...h.input, cursor: cursorFor(h, { lastBatchId: "bad/batch" }) }, /^Error: invalid_derived_erasure_batch$/],
+    [getter, /^Error: invalid_retirement_driver_input$/],
+    [proxy, /^Error: invalid_retirement_driver_input$/],
   ];
-  for (const input of cases) {
-    await assert.rejects(advanceRepositoryRetirement(input, h.dependencies));
+  for (const [input, expected] of cases) {
+    await assert.rejects(advanceRepositoryRetirement(input, h.dependencies), expected);
     assert.deepEqual(await state(h), before);
   }
   assert.equal(getterCalls, 0);
@@ -342,13 +359,19 @@ test("the complete separately scoped authorization is checked again before a fen
       /retirement_operation_conflict/,
     );
   }
-  await assert.rejects(
-    advanceRepositoryRetirement(
-      { ...h.input, cursor: { ...first.cursor, lastBatchId: "synthetic-unknown-batch" } },
-      h.dependencies,
-    ),
-    /invalid_retirement_driver_cursor/,
-  );
+  for (const unknownCursor of [
+    { ...first.cursor, lastBatchId: "synthetic-unknown-batch" },
+    { ...first.cursor, lastBatchId: "unknown" },
+    cursorFor(h, { mode: "discover", scanAfter: "unknown" }),
+    cursorFor(h, { phase: "source", derivedBatchId: "unknown" }),
+    cursorFor(h, { phase: "source", derivedBatchId: first.cursor.lastBatchId, lastBatchId: "unknown" }),
+    cursorFor(h, { phase: "source", derivedBatchId: first.cursor.lastBatchId }),
+  ]) {
+    await assert.rejects(
+      advanceRepositoryRetirement({ ...h.input, cursor: unknownCursor }, h.dependencies),
+      /^Error: invalid_retirement_driver_cursor$/,
+    );
+  }
   assert.deepEqual(
     await state(h),
     saved,
@@ -686,6 +709,15 @@ test("every old blocked source batch finishes before an older terminal hint can 
     retained.every((row) => row.batch_limit === 1 && row.status === "erased"),
     true,
   );
+  const replay = await advance(h, complete.cursor, { sourceLimit: 9 });
+  assert.equal(replay.status, "internal_components_erased");
+  assert.deepEqual(replay.receipts, complete.receipts);
+  const olderTerminal = await advance(h, second.cursor, { sourceLimit: 9 });
+  assert.equal(olderTerminal.status, "internal_components_erased");
+  assert.equal(olderTerminal.receipts.source.batchId, "manual-source-b");
+  const isComplete = (result) => result.status === "internal_components_erased";
+  const uncursored = await until(h, isComplete, undefined, { sourceLimit: 9 });
+  assert.deepEqual(uncursored.receipts, complete.receipts);
 });
 
 test("retained dispatch proof remains blocked and native integrity failures are never generic retry success", async (t) => {
@@ -698,6 +730,28 @@ test("retained dispatch proof remains blocked and native integrity failures are 
   );
   const before = {};
   for (const table of pgPayloads) before[table] = await pgRows(h, table);
+  const realEraseBatch = PipelineDerivedRetirementStore.prototype.eraseBatch;
+  for (const override of [
+    { schemaVersion: "invalid-derived-schema/v1" },
+    { repositoryId: 999 },
+    { manifestHash: "not-a-sha256-hex" },
+  ]) {
+    PipelineDerivedRetirementStore.prototype.eraseBatch = async (_input, batchId) => ({
+      schemaVersion: "pipeline-derived-retirement/v1",
+      operationId: h.request.operationId,
+      repositoryId: h.request.repositoryId,
+      batchId,
+      manifestHash: "0".repeat(64),
+      stage: "register_snapshot",
+      status: "applied",
+      ...override,
+    });
+    try {
+      await assert.rejects(advance(h), /^Error: retirement_driver_integrity_error$/);
+    } finally {
+      PipelineDerivedRetirementStore.prototype.eraseBatch = realEraseBatch;
+    }
+  }
   const first = await advance(h);
   assert.equal(first.status, "blocked");
   assert.equal(first.reason, "retained_dispatch_authority");
