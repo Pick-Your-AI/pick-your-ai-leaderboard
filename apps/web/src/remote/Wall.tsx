@@ -1,3 +1,5 @@
+import { FailureDetail } from "./FailureDetail.tsx";
+import { failureTitle } from "./failure.ts";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../styles/wall.css";
 import { actorFilterLabels, type Actor, type MetricRegistry } from "@pick-your-ai/contracts";
@@ -5,6 +7,9 @@ import { getLeadMetrics } from "@pick-your-ai/metrics";
 import { PublicScopeProvenance } from "./PublicScope.tsx";
 import { WindowBounds } from "../components/DisplayTimeZone.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
+import { BrandMark } from "../components/BrandMark.tsx";
+import { RankCell } from "../components/RankCell.tsx";
+import { resultExplanation, resultHeadline, tiedRanks } from "./result-wording.ts";
 import {
   apiBase,
   catalog,
@@ -19,6 +24,7 @@ import {
 import {
   firstWallPage,
   nextWallPage,
+  nextWallPollDelayMs,
   readWallFrame,
   readWallQuery,
   wallBoards,
@@ -58,15 +64,8 @@ function Scope({ selected }: { selected: Selection }) {
 function Failure({ error, previousSnapshot }: { error: ReadFailure; previousSnapshot?: SnapshotReference | null }) {
   return (
     <section className="notice notice-error" role="alert">
-      <h2>
-        {error.status === 410
-          ? "Selection expired or revoked"
-          : error.status === 429
-            ? "Requests temporarily limited"
-            : "Public wall unavailable"}
-      </h2>
-      <p>{error.code}</p>
-      {error.status === 429 && <p>Wait before retrying this selection.</p>}
+      <h2>{[404, 410, 429].includes(error.status) ? failureTitle(error) : "Public wall unavailable"}</h2>
+      <FailureDetail error={error} />
       {previousSnapshot && <LastVerifiedSnapshot value={previousSnapshot} />}
       <p>No saved contributor response or fixture is used after this failure.</p>
     </section>
@@ -86,7 +85,7 @@ export function RemoteWall() {
     }
   }, []);
   useEffect(() => {
-    document.title = "Public live wall · PickYour.AI Credits";
+    document.title = "Public live wall · Pick Your AI Credits";
   }, []);
   if (parsed.error)
     return (
@@ -106,6 +105,7 @@ export function RemoteWall() {
 function WallConfigurator({ base, selected, options }: { base: string; selected: Selection; options: WallOptions }) {
   const [loaded, setLoaded] = useState<{ registry: MetricRegistry; status: Health } | null>(null);
   const [error, setError] = useState<ReadFailure | null>(null);
+  const [reading, setReading] = useState(true);
   const [retry, setRetry] = useState(0);
   const [mode, setMode] = useState<WallMode>(selected.snapshot ? "frozen" : "cycle");
   const [boards, setBoards] = useState<string[]>(options.boards ?? []);
@@ -114,7 +114,8 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
   const [copied, setCopied] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    setError(null);
+    // A failed read stays on screen while it is retried, so Retry keeps keyboard focus.
+    setReading(true);
     void Promise.all([
       request(base, "metrics", new URLSearchParams(), controller.signal).then(catalog),
       request(base, "health", parameters(selected), controller.signal).then((value) => health(value, selected)),
@@ -125,6 +126,8 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
           throw new ReadFailure(409, "metric_definition_unavailable");
         wallBoards(registry, options.boards);
         setLoaded({ registry, status });
+        setError(null);
+        setReading(false);
         if (!options.boards)
           setBoards(
             getLeadMetrics("wall", registry)
@@ -136,6 +139,7 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
         if (!controller.signal.aborted) {
           controller.abort();
           setLoaded(null);
+          setReading(false);
           setError(failure instanceof ReadFailure ? failure : new ReadFailure(503, "public_read_unavailable"));
         }
       });
@@ -154,7 +158,8 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
       <header className="app-header">
         <div className="header-inner">
           <a className="wordmark" href={uiHref("/", selected)}>
-            PickYour.AI Credits
+            <BrandMark />
+            Pick Your <span className="wordmark-accent">AI</span> Credits
           </a>
         </div>
       </header>
@@ -170,7 +175,7 @@ function WallConfigurator({ base, selected, options }: { base: string; selected:
             Change the exact source scope on a public board
           </a>
         </p>
-        {!loaded && !error && <p role="status">Loading public wall choices…</p>}
+        {reading && <p role="status">Loading public wall choices…</p>}
         {error && (
           <>
             <Failure error={error} />
@@ -308,6 +313,8 @@ function WallDisplay({
   const active = useRef<AbortController | null>(null);
   const recovery = useRef<"page" | "cycle" | null>(null);
   const automaticDue = useRef(false);
+  const consecutiveErrors = useRef(0);
+  const reschedulePoll = useRef<(() => void) | null>(null);
   const region = useRef<HTMLElement>(null);
   const refresh = useCallback(() => {
     if (document.visibilityState !== "visible") return;
@@ -327,6 +334,21 @@ function WallDisplay({
     return () => media.removeEventListener("change", change);
   }, []);
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+    const schedule = () => {
+      if (disposed) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        refresh();
+        schedule();
+      }, nextWallPollDelayMs(consecutiveErrors.current));
+    };
+    const triggerNow = () => {
+      consecutiveErrors.current = 0;
+      refresh();
+      schedule();
+    };
     const visibility = () => {
       const showing = document.visibilityState === "visible";
       setVisible(showing);
@@ -334,15 +356,18 @@ function WallDisplay({
         automaticDue.current = false;
         active.current?.abort();
         setFrame(null);
-      } else refresh();
+      } else triggerNow();
     };
-    const timer = setInterval(refresh, 20_000);
+    reschedulePoll.current = schedule;
+    schedule();
     document.addEventListener("visibilitychange", visibility);
-    addEventListener("focus", refresh);
+    addEventListener("focus", triggerNow);
     return () => {
-      clearInterval(timer);
+      disposed = true;
+      if (reschedulePoll.current === schedule) reschedulePoll.current = null;
+      if (timer !== null) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
-      removeEventListener("focus", refresh);
+      removeEventListener("focus", triggerNow);
     };
   }, [refresh]);
   useEffect(() => {
@@ -353,6 +378,9 @@ function WallDisplay({
     void readWallFrame(base, selected, options, position, pin.current, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return;
+        const hadErrors = consecutiveErrors.current > 0;
+        consecutiveErrors.current = 0;
+        if (hadErrors) reschedulePoll.current?.();
         // The complete frame and current controls have passed validation.
         // Keep only this historical date/reference if a later read fails.
         lastVerified.current = {
@@ -367,6 +395,7 @@ function WallDisplay({
       })
       .catch((failure) => {
         if (!controller.signal.aborted) {
+          consecutiveErrors.current += 1;
           controller.abort();
           automaticDue.current = false;
           const problem = failure instanceof ReadFailure ? failure : new ReadFailure(503, "public_read_unavailable");
@@ -441,6 +470,9 @@ function WallDisplay({
   };
   const content = frame?.content;
   const meta = content?.value;
+  // A rank shared on this page, or continued from the previous page, is shown as a tie.
+  const ties =
+    content?.kind === "board" ? tiedRanks(content.value.rows, frame!.position.previousRank) : new Set<number>();
   const displaySummary = frame
     ? `${frame.content.kind === "board" ? frame.content.value.metric.name : "Contributor roll"} · page ${frame.position.page} · snapshot ${frame.content.value.snapshotId}. Source health: ${frame.health.status === "stale_or_degraded" ? "stale or degraded" : "recently reconciled"}.`
     : "";
@@ -474,7 +506,8 @@ function WallDisplay({
       <div className="api-wall-frame">
         <header className="api-wall-header">
           <a className="wall-brand" href={uiHref("/", selected)}>
-            PickYour.AI Credits
+            <BrandMark />
+            Pick Your <span className="wordmark-accent">AI</span> Credits
           </a>
           <p
             className={`api-wall-health ${error || frame?.health.status === "stale_or_degraded" ? "notice-error" : "notice-info"}`}
@@ -552,7 +585,15 @@ function WallDisplay({
                       const label = actorName(row.actor, row.actorId);
                       return (
                         <tr key={row.actorId}>
-                          <td>{row.rank ?? "Unranked"}</td>
+                          <td>
+                            {row.rank === null ? (
+                              "Unranked"
+                            ) : ties.has(row.rank) ? (
+                              <RankCell row={{ rank: row.rank, tied: true }} />
+                            ) : (
+                              row.rank
+                            )}
+                          </td>
                           <td>
                             <a
                               href={uiHref(`/contributors/${encodeURIComponent(row.actorId)}`, {
@@ -563,12 +604,10 @@ function WallDisplay({
                             >
                               {label}
                             </a>
-                            <span className="api-wall-detail">
-                              {row.result.state} · coverage {row.result.coverage.state}
-                            </span>
+                            <span className="api-wall-detail">{resultExplanation(row.result)}</span>
                           </td>
                           <td>
-                            <strong>{number(row.result.value)}</strong>
+                            <strong>{resultHeadline(row.result)}</strong>
                             <span className="api-wall-detail">
                               {row.pending?.valueClass ?? "Value class unknown"} · {row.pending?.count ?? "Unknown"}{" "}
                               pending
@@ -653,12 +692,7 @@ function WallDisplay({
             <button type="button" className="button button-ghost" disabled={!frame || reading} onClick={advance}>
               Next page
             </button>
-            <button
-              type="button"
-              className="button button-ghost"
-              aria-label="Recheck current publication controls"
-              onClick={refresh}
-            >
+            <button type="button" className="button button-ghost" onClick={refresh}>
               Recheck controls
             </button>
             {mode !== "frozen" && (

@@ -246,6 +246,7 @@ export function programSelection(
   delete next.context;
   delete next.projects;
   delete next.roles;
+  delete next.branch;
   delete next.compare;
   delete next.compareStart;
   delete next.compareEnd;

@@ -101,13 +101,13 @@ This repository contains the complete delivery baseline: **{len(epics)} epics, {
 
 - [Delivery Project]({project_url}) · [Program issue]({program_url})
 - [Product scope](docs/PRODUCT.md) · [Delivery plan and complete task list](docs/DELIVERY_PLAN.md)
-- [Metric catalog](docs/METRICS.md) · [UI concept](docs/UI.md) · [Architecture](docs/ARCHITECTURE.md)
+- [Metric catalog](docs/METRICS.md) · [Vocabulary source index](INDEX.md) · [UI concept](docs/UI.md) · [Architecture](docs/ARCHITECTURE.md)
 - [Contribution and ownership](CONTRIBUTING.md) · [Governance](docs/GOVERNANCE.md)
 - [Organization boundaries and current inventory](docs/organization-boundaries.md) · [Historical source audit](docs/SOURCE_AUDIT.md)
 - [Project configuration and dependency readback](docs/project-configuration-readback-20261018.md)
 - [Release and operations plan](docs/OPERATIONS_PLAN.md)
 
-The proposed product name is **PickYour.AI Credits**, with the tagline **Contributions, with evidence.** Recognition covers PRs, code and deletions, review, issues, triage, planning, research, documentation, design, accessibility, testing, maintenance and community work. There is no universal contributor score. Every board exposes its unit, period, source coverage and counting policy; observed activity, accepted outcomes and reviewed recognition remain distinct.
+The proposed product name is **Pick Your AI Credits**, with the tagline **Contributions, with evidence.** Recognition covers PRs, code and deletions, review, issues, triage, planning, research, documentation, design, accessibility, testing, maintenance and community work. There is no universal contributor score. Every board exposes its unit, period, source coverage and counting policy; observed activity, accepted outcomes and reviewed recognition remain distinct.
 
 ## Start contributing
 
@@ -132,6 +132,11 @@ The [research repository](https://github.com/Pick-Your-AI/pick-your-ai-research)
 The structured plan lives in [planning/](planning/README.md). See [local runtime setup](docs/runtime-foundation.md) for Node.js 24 startup, database migrations and explicitly synthetic fixtures, and [ingestion operations](docs/INGESTION.md) for the separate collector primitives. Public hosting and the proposed contributor subdomain require their own approved decisions and operational proof.
 
 [MIT license](LICENSE) · [Security reporting](SECURITY.md)
+
+## Contributor routing
+
+For a blocked decision, use [the repository routing procedure](CONTRIBUTING.md#routing-decisions).
+Start with the existing issue and its accepted owner; preserve its scope and evidence requirements.
 """
     out["docs/DELIVERY_PLAN.md"] = f"""# Delivery plan
 
@@ -379,6 +384,8 @@ All {ui_map['counts']['ui_children']} UI source items map into the existing LB w
 """
     out["docs/GOVERNANCE.md"] = f"""# Contribution governance and decisions
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/charters-and-governance/leaderboard-governance)
+
 Recognition exists to make work discoverable and attributable. It is not a measure of a person's worth or a performance-management system. Activity volume, accepted outcomes and editorial recognition require different labels and evidence.
 
 The [evidence and contributor-rights policy](evidence-contributor-rights.md) defines source admission, voluntary consent, corrections, opt-out, appeals, retention and attributable decisions. Its adoption is separate from source activation, actual deletion and operating acceptance.
@@ -416,6 +423,8 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 [Contribution workflow](../CONTRIBUTING.md) · [Metric catalog](METRICS.md) · [Release gates](OPERATIONS_PLAN.md) · [Structured decision register](../planning/decision-register.json)
 """
     out["docs/OPERATIONS_PLAN.md"] = f"""# Release and operations plan
+
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/operations/leaderboard-operations-plan)
 
 {release['principle']}
 
