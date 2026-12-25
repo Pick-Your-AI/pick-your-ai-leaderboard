@@ -659,8 +659,7 @@ test("retained pre-upgrade locale publication survives upgrade with identical re
     state.requests[request.id] = request;
     attachSyntheticEvidenceState(state);
   });
-  const cutoff = new Date().toISOString();
-  const initial = await publish(h, { cutoff });
+  const initial = await publish(h);
   // Rewrite persisted normalization rows, frozen input, explanation, and receipt
   // to the exact pre-upgrade main format (predecessor signature namespace, no
   // localizationReviewNormalizationVersion, no localizationReviewEvidence).
@@ -767,8 +766,8 @@ test("retained pre-upgrade locale publication survives upgrade with identical re
   const restoredExplanation = await h.runtime.aggregateExplanations.read(initial.publication.snapshotId);
   assert.equal(restoredExplanation.document.authorization.localizationReviewEvidence, undefined);
   // Publishing a fresh post-upgrade snapshot coexists with preserved predecessor rows.
-  const freshCutoff = new Date(Date.parse(cutoff) + 1000).toISOString();
-  const upgraded = await publish(h, { cutoff: freshCutoff });
+  const upgraded = await publish(h);
+  assert.notEqual(upgraded.publication.snapshotId, initial.publication.snapshotId);
   assert.equal(upgraded.frozen.identityAuthorization.localizationReviewEvidence.schemaVersion, nativeVersion);
   const pinnedAfterUpgrade = await h.runtime.app.inject(boardUrl);
   assert.equal(pinnedAfterUpgrade.statusCode, 200, pinnedAfterUpgrade.body);
