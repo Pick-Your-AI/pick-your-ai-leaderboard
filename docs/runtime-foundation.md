@@ -28,11 +28,12 @@ The [architecture baseline](ARCHITECTURE.md) also records planned boundaries suc
 
 ## Local startup
 
-Copy `.env.example` to the root `.env` for the service and database commands. Start PostgreSQL and wait for it to accept TCP connections before applying migrations.
+Copy `.env.example` to the root `.env` if it is missing. Start PostgreSQL and wait for it to accept TCP connections before applying migrations.
 
 ```bash
-cp .env.example .env
-docker compose up --wait db && npm run db:migrate
+if [ ! -e .env ] && [ ! -L .env ]; then
+  cp .env.example .env
+fi && docker compose up --wait db && npm run db:migrate
 ```
 
 In separate terminals run `npm run dev:service` and `npm run dev:web`. The service binds to `127.0.0.1:3001`, and the web development server uses `127.0.0.1:5173`. For collection with an approved host module, follow the [worker entrypoint guide](worker-entrypoint.md).

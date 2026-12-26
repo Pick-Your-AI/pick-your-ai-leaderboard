@@ -185,11 +185,12 @@ npm test
 
 ### Run local PostgreSQL and dev servers
 
-Wait for PostgreSQL to accept TCP connections before applying migrations.
+Copy `.env.example` to the root `.env` if it is missing. Wait for PostgreSQL to accept TCP connections before applying migrations.
 
 ```bash
-cp .env.example .env
-docker compose up --wait db && npm run db:migrate
+if [ ! -e .env ] && [ ! -L .env ]; then
+  cp .env.example .env
+fi && docker compose up --wait db && npm run db:migrate
 ```
 
 Then start the service and web app in separate terminals.
@@ -198,6 +199,8 @@ Then start the service and web app in separate terminals.
 npm run dev:service   # binds to 127.0.0.1:3001
 npm run dev:web       # binds to 127.0.0.1:5173
 ```
+
+Open the [fictional prototype](http://127.0.0.1:5173/prototype?ui=prototype) to explore sample boards and evidence. The demo only needs the web dev server. The default API mode shows rankings as unavailable until the service has an approved public snapshot source. Migrations and fixture seeding only prepare the local database. See the [local runtime guide](docs/runtime-foundation.md#local-startup) for details.
 
 For collection with an approved host module, follow the [worker entrypoint guide](docs/worker-entrypoint.md).
 

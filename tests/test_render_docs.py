@@ -4,7 +4,10 @@ import hashlib
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -61,6 +64,36 @@ class ReadmeRuntimeTests(unittest.TestCase):
 
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         self.assertRegex(compose, r'pg_isready", "-h", "127\.0\.0\.1", "-U"')
+
+    @unittest.skipUnless(shutil.which("bash"), "requires Bash to run the documented startup blocks")
+    def test_database_startup_copies_sample_only_when_env_is_missing(self):
+        for name, doc in (("README", self.readme), ("runtime guide", self.runtime_guide)):
+            with self.subTest(doc=name), tempfile.TemporaryDirectory() as directory:
+                blocks = re.findall(r"```bash\n(.*?)\n```", doc, flags=re.DOTALL)
+                startup = next(block for block in blocks if "npm run db:migrate" in block)
+                command = ["bash", "-c", "docker() { :; }\nnpm() { :; }\n" + startup]
+                sample = "SERVICE_PORT=3001\n"
+                custom = "SERVICE_PORT=3010\n"
+                root = pathlib.Path(directory)
+                (root / ".env.example").write_text(sample, encoding="utf-8")
+                env = root / ".env"
+
+                subprocess.run(command, cwd=root, check=True)
+                self.assertEqual(sample, env.read_text(encoding="utf-8"))
+
+                env.write_text(custom, encoding="utf-8")
+                subprocess.run(command, cwd=root, check=True)
+                self.assertEqual(custom, env.read_text(encoding="utf-8"))
+
+    def test_quick_start_explains_prototype_and_api_rankings(self):
+        quick_start = self.readme.split("\n## Quick Start\n", 1)[1].split("\n## ", 1)[0]
+        after_dev_commands = quick_start.split("npm run dev:web", 1)[1].split("```", 1)[1]
+        self.assertRegex(
+            after_dev_commands,
+            r"\[[^\]\n]*fictional[^\]\n]*\]\(http://127\.0\.0\.1:5173/prototype\?ui=prototype\)",
+        )
+        self.assertRegex(after_dev_commands, r"default API mode[^.]*unavailable[^.]*approved public snapshot source")
+        self.assertIn("Migrations and fixture seeding only prepare the local database", after_dev_commands)
 
     def test_validation_requires_clean_disposable_database(self):
         for doc in (self.readme, self.runtime_guide):
