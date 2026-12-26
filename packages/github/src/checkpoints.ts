@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, realpathSync } from "node:fs";
+import { constants, lstatSync, realpathSync } from "node:fs";
 import { link, lstat, mkdir, open, realpath, rename, rm, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -24,9 +24,19 @@ export interface RepositoryCheckpointRetirementReceipt extends RepositoryCheckpo
   legacyUnscopedPayloads: "outside_scope";
 }
 
+export interface RepositoryCheckpointRetirementPreflight extends RepositoryCheckpointRetirementBinding {
+  schemaVersion: "repository-checkpoint-retirement-preflight/v1";
+  repositoryId: number;
+  state: "active" | "fenced";
+}
+
 export interface RepositoryCheckpointStore extends CheckpointStore {
   readonly repositoryId: number;
   assertActive(): Promise<void>;
+  /** Optional capability for protected drivers; existing scoped clients remain compatible. */
+  preflightRetirement?(
+    binding: RepositoryCheckpointRetirementBinding,
+  ): Promise<RepositoryCheckpointRetirementPreflight>;
   /** The protected host must authorize this exact binding before calling retirement. */
   retire(binding: RepositoryCheckpointRetirementBinding): Promise<RepositoryCheckpointRetirementReceipt>;
 }
@@ -81,6 +91,8 @@ function binding(value: RepositoryCheckpointRetirementBinding): RepositoryCheckp
   return { operationId: value.operationId, policyId: value.policyId, authorizationId: value.authorizationId };
 }
 
+export { binding as validateRepositoryCheckpointRetirementBinding };
+
 function contains(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
@@ -99,6 +111,9 @@ function canonicalLocation(path: string): string {
       return resolve(realpathSync(ancestor), relative(ancestor, path));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" || ancestor === dirname(ancestor)) throw error;
+      // A dangling symlink occupies this entry even when realpath reports ENOENT.
+      if (lstatSync(ancestor, { throwIfNoEntry: false })?.isSymbolicLink())
+        throw new Error("Unsafe checkpoint directory");
     }
   }
 }
@@ -247,8 +262,10 @@ export class FileCheckpointStore implements CheckpointStore {
     const locations = async () => {
       const cacheExists = await directoryIfPresent(this.directory);
       const authorityExists = await directoryIfPresent(this.tombstoneDirectory);
-      if (cacheExists && authorityExists)
-        disjoint(await realpath(this.directory), await realpath(this.tombstoneDirectory));
+      disjoint(
+        cacheExists ? await realpath(this.directory) : canonicalLocation(this.directory),
+        authorityExists ? await realpath(this.tombstoneDirectory) : canonicalLocation(this.tombstoneDirectory),
+      );
     };
     const readMarker = async (): Promise<RepositoryCheckpointTombstone | undefined> => {
       let file;
@@ -291,6 +308,18 @@ export class FileCheckpointStore implements CheckpointStore {
         await file.close();
       }
     };
+    const requireBinding = (
+      prior: RepositoryCheckpointTombstone | undefined,
+      approved: RepositoryCheckpointRetirementBinding,
+    ) => {
+      if (
+        !prior ||
+        prior.operationId !== approved.operationId ||
+        prior.policyId !== approved.policyId ||
+        prior.authorizationId !== approved.authorizationId
+      )
+        throw new Error("repository_checkpoint_retirement_conflict");
+    };
     const assertActive = async () => {
       await locations();
       if (await readMarker()) throw new Error("repository_checkpoint_retired");
@@ -312,6 +341,23 @@ export class FileCheckpointStore implements CheckpointStore {
           const serialized = encode(value, this.maxBytes);
           await replace(join(payload, `${createHash("sha256").update(key).digest("hex")}.json`), serialized);
         }),
+      preflightRetirement: async (requested: RepositoryCheckpointRetirementBinding) => {
+        const approved = binding(requested);
+        return queue(async () => {
+          await locations();
+          const prior = await readMarker();
+          if (prior) requireBinding(prior, approved);
+          await directoryIfPresent(namespace);
+          await directoryIfPresent(payload);
+          const result: RepositoryCheckpointRetirementPreflight = {
+            schemaVersion: "repository-checkpoint-retirement-preflight/v1",
+            repositoryId,
+            ...approved,
+            state: prior ? "fenced" : "active",
+          };
+          return result;
+        });
+      },
       retire: async (requested: RepositoryCheckpointRetirementBinding) => {
         const approved = binding(requested);
         return queue(async () => {
@@ -342,13 +388,7 @@ export class FileCheckpointStore implements CheckpointStore {
             }
             prior = await readMarker();
           }
-          if (
-            !prior ||
-            prior.operationId !== approved.operationId ||
-            prior.policyId !== approved.policyId ||
-            prior.authorizationId !== approved.authorizationId
-          )
-            throw new Error("repository_checkpoint_retirement_conflict");
+          requireBinding(prior, approved);
           // Also sync on retries: a previous attempt may have stopped after linking its marker.
           await syncDirectory(this.tombstoneDirectory);
           await directoryIfPresent(namespace);
