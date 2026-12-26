@@ -136,8 +136,7 @@ HMAC-SHA256 is evaluated on raw bytes before JSON parsing, with constant-time di
 receiving store**. Ordinary intake uses the inbox receipt table and lifecycle
 intake uses a distinct lifecycle receipt table; the same delivery ID can be
 accepted once in each, and no receiver-wide cross-path conflict guarantee
-exists. Identical redelivery returns success only after a durable receipt in
-that same store is found. A database failure returns 503, never an acknowledgement. Configure GitHub redelivery/reconciliation separately; GitHub delivery alone is not a guarantee that a failed request will be retried.
+exists. The receiver returns HTTP 202 for the first durable receipt, including a retry after a failure that left no receipt, and HTTP 200 for a matching receipt already in that store. Lifecycle duplicates acknowledge the earlier handling without reapplying suppression or changing access. An allowlist change requires separate reconciliation; a duplicate does not suppress newly in-scope repositories. A database failure returns 503, never an acknowledgement. Configure GitHub redelivery/reconciliation separately; GitHub delivery alone is not a guarantee that a failed request will be retried.
 
 The minimized envelope retains only delivery/event/action IDs, source scope IDs, subject ID, source URL, nullable action actor and nullable occurrence time. Opening and closing use the subject's corresponding source timestamp when valid. Edit/reopen occurrence time remains unknown because `updated_at` does not establish that action's time. Receive time is recorded independently by the database. Observations are explicitly unordered and unqualified; this package does not infer contribution credit, source order, effective time, supersession, or metric eligibility.
 
