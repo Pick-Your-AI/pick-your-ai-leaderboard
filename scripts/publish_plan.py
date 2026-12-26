@@ -310,9 +310,14 @@ class Journal:
                     data["plan_sha256"] != self.plan_hash or not isinstance(data["bindings"], dict) or
                     not (data["pending"] is None or isinstance(data["pending"], dict))):
                 raise PublicationError("Receipt scope or plan changed; review before resuming")
+            numbers, ids = set(), set()
             for binding in data["bindings"].values():
                 if not positive(binding["number"]) or not positive(binding["id"]):
                     raise PublicationError("Invalid durable issue binding")
+                if binding["number"] in numbers or binding["id"] in ids:
+                    raise PublicationError("duplicate durable issue identity")
+                numbers.add(binding["number"])
+                ids.add(binding["id"])
             pending = data["pending"]
             if pending is not None:
                 kind, key = pending.get("kind"), pending.get("plan_id")

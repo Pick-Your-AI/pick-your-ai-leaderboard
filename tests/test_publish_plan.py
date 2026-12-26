@@ -95,6 +95,24 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual([], self.adapter.calls)
         self.assertEqual([], list(Path(self.temp.name).iterdir()))
 
+    def test_duplicate_durable_identities_stop_before_adapter_reads(self):
+        for second in ({"number": 1, "id": 1001},
+                       {"number": 1, "id": 1002},
+                       {"number": 2, "id": 1001}):
+            for dry_run in (True, False):
+                with self.subTest(second=second, dry_run=dry_run):
+                    state = {"schema_version": 1, "repository_url": REPO,
+                             "plan_sha256": digest(self.specs),
+                             "bindings": {"LB": {"number": 1, "id": 1001}, "LB-01": second},
+                             "pending": {"kind": "create_issue", "plan_id": "LB-01.01"}}
+                    self.path.write_text(json.dumps(state))
+                    before = self.path.read_bytes()
+                    with self.assertRaisesRegex(PublicationError, "duplicate durable issue"):
+                        publish(self.specs, REPO, self.adapter, self.journal(), dry_run=dry_run)
+                    self.assertEqual(0, self.adapter.reads)
+                    self.assertEqual([], self.adapter.calls)
+                    self.assertEqual(before, self.path.read_bytes())
+
     def test_partial_budget_resumes_then_reruns_with_no_duplicate_issues_or_edges(self):
         first = self.apply(max_mutations=2)
         self.assertEqual(2, first["mutations"])
