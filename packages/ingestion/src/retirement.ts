@@ -48,6 +48,10 @@ export interface RepositoryErasureProgress {
   completedAt: string;
 }
 
+const selectProgress =
+  "SELECT batch_id,batch_limit,status,attempt,deleted_count,source_facts_remaining,completed_at" +
+  " FROM leaderboard_ingestion.collection_erasure_batches";
+
 function progress(row: Record<string, unknown>): RepositoryErasureProgress {
   const batchId = row.batch_id;
   const limit = row.batch_limit;
@@ -192,6 +196,8 @@ export class RepositoryRetirementStore {
       if (!rows.length) {
         if (String(access.generation) !== value.expectedGeneration) throw new Error("retirement_generation_changed");
         await authorized(authorize, value);
+        // Check the same column privileges as a resumed lookup without reading ledger rows.
+        await tx.query(selectProgress + " WHERE operation_id=$1 LIMIT 0", [value.operationId]);
         return { fence: null, pending: null, terminal: null, batch: null };
       }
       if (rows.length !== 1) throw new Error("retirement_operation_conflict");
@@ -204,21 +210,14 @@ export class RepositoryRetirementStore {
       )
         throw new Error("retirement_fence_unavailable");
       await authorized(authorize, value);
-      const fields = "batch_id,batch_limit,status,attempt,deleted_count,source_facts_remaining,completed_at";
       const pending = (
-        await tx.query(
-          "SELECT " +
-            fields +
-            " FROM leaderboard_ingestion.collection_erasure_batches" +
-            " WHERE operation_id=$1 AND status<>'erased' ORDER BY batch_id LIMIT 1",
-          [value.operationId],
-        )
+        await tx.query(selectProgress + " WHERE operation_id=$1 AND status<>'erased' ORDER BY batch_id LIMIT 1", [
+          value.operationId,
+        ])
       ).rows[0];
       const terminal = (
         await tx.query(
-          "SELECT " +
-            fields +
-            " FROM leaderboard_ingestion.collection_erasure_batches" +
+          selectProgress +
             " WHERE operation_id=$1 AND status='erased' AND NOT source_facts_remaining" +
             " ORDER BY completed_at DESC, batch_id DESC LIMIT 1",
           [value.operationId],
@@ -227,14 +226,8 @@ export class RepositoryRetirementStore {
       const batch =
         batchId === undefined
           ? undefined
-          : (
-              await tx.query(
-                "SELECT " +
-                  fields +
-                  " FROM leaderboard_ingestion.collection_erasure_batches WHERE operation_id=$1 AND batch_id=$2",
-                [value.operationId, batchId],
-              )
-            ).rows[0];
+          : (await tx.query(selectProgress + " WHERE operation_id=$1 AND batch_id=$2", [value.operationId, batchId]))
+              .rows[0];
       const result = {
         fence: receipt(saved),
         pending: pending ? progress(pending) : null,

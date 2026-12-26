@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { advanceRepositoryRetirement } from "../repository-retirement.mjs";
@@ -277,6 +277,74 @@ test("invalid limits, exact bindings, cursor references and data records leave a
   assert.deepEqual(await state(h), unsafe, "checkpoint layout is preflighted before SQL retirement");
 });
 
+test("checkpoint roots that overlap through an ancestor alias are rejected before either fence", async (t) => {
+  const h = await setup(t);
+  const alias = join(h.directory, "cache-alias");
+  await symlink(h.cache, alias, process.platform === "win32" ? "junction" : "dir");
+  const before = await state(h);
+  for (const [cache, tombstoneDirectory] of [
+    [h.cache, join(alias, "missing", "authority")],
+    [join(alias, "missing", "cache"), h.cache],
+    [join(h.cache, "missing"), join(alias, "missing", "authority")],
+  ]) {
+    const scopedCheckpointStore = new components.github.FileCheckpointStore(cache, {
+      tombstoneDirectory,
+    }).forRepository(2);
+    await assert.rejects(
+      advanceRepositoryRetirement(h.input, { ...h.dependencies, scopedCheckpointStore }),
+      /^Error: Repository checkpoint authority must be outside the cache directory$/,
+    );
+    assert.deepEqual(await state(h), before);
+  }
+});
+
+test("the driver checks source ledger column grants for a non-owner before changing any store", async (t) => {
+  const h = await setup(t);
+  await h.engine.exec(`
+    CREATE ROLE synthetic_retirement_driver NOLOGIN;
+    GRANT USAGE ON SCHEMA leaderboard_ingestion, leaderboard_pipeline TO synthetic_retirement_driver;
+    GRANT SELECT, UPDATE ON leaderboard_ingestion.repository_access TO synthetic_retirement_driver;
+    GRANT SELECT, INSERT ON leaderboard_ingestion.repository_retirements TO synthetic_retirement_driver;
+    GRANT SELECT ON leaderboard_ingestion.source_facts TO synthetic_retirement_driver;
+    GRANT INSERT (repository_id, subject_id, reason) ON leaderboard_ingestion.object_suppressions
+      TO synthetic_retirement_driver;
+    GRANT EXECUTE ON FUNCTION leaderboard_ingestion.erase_collected_source_batch(text,text,integer)
+      TO synthetic_retirement_driver;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA leaderboard_pipeline
+      TO synthetic_retirement_driver;
+  `);
+  const transaction = (work) =>
+    h.db.transaction(async (tx) => {
+      await tx.query("SET LOCAL ROLE synthetic_retirement_driver");
+      return work(tx);
+    });
+  const db = { query: (sql, params) => transaction((tx) => tx.query(sql, params)), transaction };
+  const restricted = { ...h, dependencies: { ...h.dependencies, db } };
+  const before = await state(h);
+  await assert.rejects(advance(restricted), { code: "42501", message: /collection_erasure_batches/ });
+  assert.deepEqual(await state(h), before);
+
+  await h.db.query(`GRANT SELECT (batch_id, batch_limit, status, attempt, deleted_count,
+    source_facts_remaining, completed_at) ON leaderboard_ingestion.collection_erasure_batches
+    TO synthetic_retirement_driver`);
+  await assert.rejects(advance(restricted), { code: "42501", message: /collection_erasure_batches/ });
+  assert.deepEqual(await state(h), before);
+
+  await h.db.query(`GRANT SELECT (operation_id) ON leaderboard_ingestion.collection_erasure_batches
+    TO synthetic_retirement_driver`);
+  await assert.rejects(db.query("SELECT active_fact_keys FROM leaderboard_ingestion.collection_erasure_batches"), {
+    code: "42501",
+  });
+  await assert.rejects(db.query("UPDATE leaderboard_ingestion.collection_erasure_batches SET attempt=attempt+1"), {
+    code: "42501",
+  });
+  await assert.rejects(db.query("DELETE FROM leaderboard_ingestion.source_facts"), { code: "42501" });
+  const complete = await until(restricted, (result) => result.status === "internal_components_erased");
+  assert.equal(complete.receipts.source.sourceFactsRemaining, false);
+  assert.deepEqual(await ingestionRows(h, "source_facts"), []);
+  assert.deepEqual((await advance(restricted, complete.cursor)).receipts, complete.receipts);
+});
+
 test("the complete separately scoped authorization is checked again before a fence and before receipt disclosure", async (t) => {
   const h = await setup(t);
   const before = await state(h);
@@ -378,6 +446,48 @@ test("the complete separately scoped authorization is checked again before a fen
     "unknown resume references and denied metadata reads do not repair or delete",
   );
 });
+
+for (const [phase, message, batchQuery] of [
+  ["derived", "derived_batch_pending", "INSERT INTO leaderboard_pipeline.derived_retirement_manifests"],
+  ["source", "source_scope_already_erased", "SELECT * FROM leaderboard_ingestion.erase_collected_source_batch"],
+]) {
+  test(`${phase} batch authorization failures propagate even when their message matches a native retry`, async (t) => {
+    const h = await setup(t);
+    const cursor = phase === "source" ? (await until(h, (result) => result.phase === "source")).cursor : undefined;
+    const before = await counts(h);
+    const authorizationError = new Error(message);
+    let batchWritten = false;
+    let failures = 0;
+    const restore = intercept(h, async (tx, sql, params) => {
+      const result = await tx.query(sql, params);
+      if (sql.includes(batchQuery)) batchWritten = true;
+      return result;
+    });
+    try {
+      await assert.rejects(
+        advanceRepositoryRetirement(
+          { ...h.input, cursor },
+          {
+            ...h.dependencies,
+            authorizeEnvelope: async (envelope) => {
+              await h.dependencies.authorizeEnvelope(envelope);
+              if (batchWritten && failures === 0) {
+                failures++;
+                throw authorizationError;
+              }
+              return true;
+            },
+          },
+        ),
+        (error) => error === authorizationError,
+      );
+    } finally {
+      restore();
+    }
+    assert.equal(failures, 1);
+    assert.deepEqual(await counts(h), before, "the interrupted batch must roll back");
+  });
+}
 
 test("native receipts complete only the owned components and replay exactly after database and checkpoint reopen", async (t) => {
   const h = await setup(t);

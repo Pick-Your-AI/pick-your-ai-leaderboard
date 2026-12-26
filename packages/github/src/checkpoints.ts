@@ -259,8 +259,10 @@ export class FileCheckpointStore implements CheckpointStore {
     const locations = async () => {
       const cacheExists = await directoryIfPresent(this.directory);
       const authorityExists = await directoryIfPresent(this.tombstoneDirectory);
-      if (cacheExists && authorityExists)
-        disjoint(await realpath(this.directory), await realpath(this.tombstoneDirectory));
+      disjoint(
+        cacheExists ? await realpath(this.directory) : canonicalLocation(this.directory),
+        authorityExists ? await realpath(this.tombstoneDirectory) : canonicalLocation(this.tombstoneDirectory),
+      );
     };
     const readMarker = async (): Promise<RepositoryCheckpointTombstone | undefined> => {
       let file;

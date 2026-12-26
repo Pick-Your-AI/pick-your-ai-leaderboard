@@ -185,9 +185,16 @@ export async function advanceRepositoryRetirement(input, dependencies) {
   const authorize = async () => {
     check((await authorizeEnvelope(envelope)) === true, "retirement_not_authorized");
   };
+  let authorizationFailure;
   const authorizeRequest = async (value) => {
     check(stableJSON(value) === stableJSON(request), "retirement_operation_conflict");
-    await authorize();
+    try {
+      await authorize();
+    } catch (error) {
+      // Native batch methods call back into host authorization inside their transactions.
+      authorizationFailure = { error };
+      throw error;
+    }
     return true;
   };
   const collection = new RepositoryRetirementStore(db);
@@ -303,11 +310,11 @@ export async function advanceRepositoryRetirement(input, dependencies) {
   const runDerived = async (id) => {
     const found = await derived.readProgress(request, authorizeRequest, { batchId: id });
     if (found.batch) return derivedResult(await replayDerived(found.batch));
+    let receipt;
     try {
-      const receipt = await derived.eraseBatch(request, id, derivedLimit, authorizeRequest);
-      verifyDerivedReceipt(receipt, id);
-      return derivedResult(receipt);
+      receipt = await derived.eraseBatch(request, id, derivedLimit, authorizeRequest);
     } catch (error) {
+      if (authorizationFailure) throw authorizationFailure.error;
       if (error?.message === "derived_batch_pending" || error?.message === "derived_scope_disposition_already_recorded")
         return finish("discovering", "derived", makeCursor("derived", null, null, "discover"));
       if (error?.message === "derived_batch_conflict") {
@@ -319,6 +326,8 @@ export async function advanceRepositoryRetirement(input, dependencies) {
       }
       throw error;
     }
+    verifyDerivedReceipt(receipt, id);
+    return derivedResult(receipt);
   };
 
   if (!resume || resume.phase === "derived") {
@@ -410,9 +419,11 @@ export async function advanceRepositoryRetirement(input, dependencies) {
   if (target.pending) return sourceResult(await replaySource(target.pending), target.pending.limit);
   if (target.batch) return sourceResult(await replaySource(target.batch), target.batch.limit);
   if (target.terminal) return sourceResult(await replaySource(target.terminal), target.terminal.limit);
+  let receipt;
   try {
-    return sourceResult(await collection.eraseBatch(request, id, sourceLimit, authorizeRequest), sourceLimit);
+    receipt = await collection.eraseBatch(request, id, sourceLimit, authorizeRequest);
   } catch (error) {
+    if (authorizationFailure) throw authorizationFailure.error;
     if (error?.message === "source_scope_already_erased")
       return finish("retry", "source", makeCursor("source", resume.lastBatchId, resume.derivedBatchId), {
         reason: "scope_receipt_available",
@@ -426,4 +437,5 @@ export async function advanceRepositoryRetirement(input, dependencies) {
     }
     throw error;
   }
+  return sourceResult(receipt, sourceLimit);
 }

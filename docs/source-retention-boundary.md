@@ -89,10 +89,22 @@ limits and the entire optional cursor. It rejects accessors, proxies, unknown
 fields and malformed cursor references. The checkpoint store must expose the new
 read-only `preflightRetirement` capability; an older custom scoped store remains
 usable by existing clients, but this driver rejects it before retirement.
-Preflight checks the exact marker binding and existing cache/authority/namespace/
-payload directory layout without creating a marker or deleting files. Source
-progress also checks the exact six-field operation and repository generation under
-the existing repository lock.
+Preflight checks the exact marker binding and the cache, authority, namespace and
+payload directory layout without creating a marker or deleting files. It resolves
+missing cache and authority directories through their nearest existing ancestors
+to detect overlap. Source progress checks the exact six-field operation and
+repository generation under the existing repository lock.
+
+Use the grants described in [collection retirement](collection-retirement.md) and
+[derived retirement](pipeline-derived-retirement.md). Derived scope validation
+reads source facts, and retirement of indexed issue-transfer records can insert
+unavailable object suppressions. The driver also needs
+`SELECT` on `operation_id`, `batch_id`, `batch_limit`, `status`, `attempt`,
+`deleted_count`, `source_facts_remaining` and `completed_at` in
+`leaderboard_ingestion.collection_erasure_batches`. Source preflight checks these
+column privileges before the first fence, without reading any ledger rows for a
+fresh operation. Source erasure and its ledger writes still run through
+`erase_collected_source_batch(text,text,integer)`.
 
 The phases retain the existing component lock order:
 
@@ -117,10 +129,12 @@ Both new `readProgress` methods return protected metadata hints. Collection
 progress uses the existing operation/repository identity, pending index, terminal
 index and exact batch key. Derived discovery selects at most 65 ordered manifest
 metadata rows, exposes at most 64 entries, and returns the last exposed key as a
-continuation. Neither method enumerates payload bodies or treats a status hint as
-proof of deletion. Before using a hint to advance or complete, the driver calls
-the existing batch API with the persisted ID and limit and verifies its actual
-immutable receipt.
+continuation. This bound applies to manifest metadata. Derived progress reads,
+including exact batch lookups, can also load and validate the full source and
+normalization documents for connected issue-transfer records when the transfer
+index is present. Before using a status hint to advance or complete, the driver
+calls the existing batch API with the persisted ID and limit and verifies its
+actual immutable receipt.
 
 New driver batch IDs are deterministic digests of the exact operation, component
 and the previous replayed receipt. An unfinished batch is retried under its
@@ -154,10 +168,10 @@ An invocation performs at most one new or previously unfinished SQL-component
 payload batch, or one 64-entry discovery page with a one-row continuation probe.
 It may replay already finalized receipts and repeat checkpoint cleanup. This is
 not a universal I/O, heap or duration bound: existing checkpoint cleanup removes
-the exact namespace recursively, and native derived admission/erasure retains
-its existing scope-validation scans and Controls reads. The default file
-checkpoint store still supports one process sharing its private directory;
-concurrent calls in that process do not establish cross-process filesystem safety.
+the exact namespace recursively, and derived progress, admission and erasure
+retain the native scope-validation scans. Native derived erasure also reads Controls.
+The default file checkpoint store still supports one process sharing its private
+directory. Concurrent calls in that process do not establish cross-process filesystem safety.
 A deployment with multiple checkpoint-writing processes needs a separately
 qualified transactional backend or locking design.
 
@@ -174,11 +188,12 @@ exact fact/repository bindings, including sources with no recognized metric fact
 
 The [store-backed integration cases](../infra/retention/test/repository-retirement.test.mjs)
 use the actual PGlite adapter, Controls SQLite store and private
-`FileCheckpointStore`. They cover preflight rejection, exact authority, interrupted
-admission and acknowledgement, durable reopen, final receipt-disclosure denial,
-same-process concurrent calls with a forced absent-ID admission race, changed retry
-limits, bounded metadata discovery, multiple blocked source receipts
-and retained proof. They do not establish independent PostgreSQL-session races,
+`FileCheckpointStore`. They cover checkpoint aliases and non-owner ledger grants,
+exact authority and authorization errors during batch writes, interrupted admission
+and acknowledgement, durable reopen, final receipt-disclosure denial, same-process
+concurrent calls with a forced absent-ID admission race, changed retry limits,
+bounded metadata discovery, multiple blocked source receipts and retained proof.
+They do not establish independent PostgreSQL-session races,
 multi-process checkpoint safety, deployed policy or external-store deletion.
 Existing PostgreSQL retirement tests remain a separate gate. No production
 retirement or completion of #95 is implied by adding this internal driver.
