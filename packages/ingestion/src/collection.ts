@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SqlDatabase, SqlSession } from "./store.js";
+import { MAX_REPOSITORIES_PER_INSTALLATION } from "./scope.js";
 import {
   collectionContentEditMetadata,
   type ContentEditMetadata,
@@ -215,7 +216,7 @@ export class CollectionStore {
         : pullRequestDecisionProducerBinding(decisionProducer.sourceId, decisionProducer.dataMode);
     const repositories = decisionProducer === undefined ? [] : [...decisionProducer.repositoryIds];
     if (
-      repositories.length > 1000 ||
+      repositories.length > MAX_REPOSITORIES_PER_INSTALLATION ||
       repositories.some((value) => !Number.isSafeInteger(value) || value < 1) ||
       new Set(repositories).size !== repositories.length ||
       (decisionProducer !== undefined &&
@@ -309,7 +310,7 @@ export class CollectionStore {
     repository(installationId);
     if (
       !Array.isArray(repositoryIds) ||
-      repositoryIds.length > 1000 ||
+      repositoryIds.length > MAX_REPOSITORIES_PER_INSTALLATION ||
       !["private", "removed", "revoked"].includes(reason)
     )
       throw new Error("invalid_lifecycle_scope");
