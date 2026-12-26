@@ -27,13 +27,14 @@ Work packages in [planning/project-backlog.json](planning/project-backlog.json) 
 
 ## Release gates
 
-Under the [release and operations plan](docs/OPERATIONS_PLAN.md), capability activation follows evidence-bound release stages rather than calendar deadlines:
+The [release and operations plan](docs/OPERATIONS_PLAN.md) defines evidence-bound release phases rather than calendar deadlines:
 
 1. **Concept and Project publication** — approved product scope, issue hierarchy, preserved existing boundaries, and recorded open decisions.
 2. **Synthetic design prototype** — accessible public and contributor journeys verified across healthy, empty, partial, unavailable, privacy, and recovery states using labeled synthetic data.
 3. **Public-data shadow collection** — approved immutable source IDs, read-only capability probes, durable replay/deduplication, and coverage reconciliation with public rankings disabled.
 4. **Public beta** — accepted public journeys, attribution/change-size/triage audits, working correction controls, disclosed coverage limits, and accepted operational ownership.
 5. **Production launch** — prelaunch staging acceptance, explicit release authority, deployed revision readback, fresh source progress, and verified accessibility, privacy, and recovery receipts.
+6. **Full project acceptance** — every in-scope work package accepted or explicitly descoped through a reviewed owner decision with reason, the enabled-capability manifest reconciled with complete scope and conditional-module acceptance, and the operations handoff accepted.
 
 ## Workstreams (`LB-01`–`LB-20`)
 
