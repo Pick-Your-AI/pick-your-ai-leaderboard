@@ -66,5 +66,9 @@
     "Pillow": "13.0.0",
     "fontTools": "4.69.1"
   },
-  "stamp_refresh": "Refreshed the showcase stamp offline using saved repository metadata, the checked-in override and verified artwork digests. The original showcase tool runs are recorded in source_run."
+  "stamp_refresh": {
+    "commit": "365adcb2b35e03bc2abd047585016bf6136fc94c",
+    "recorded_at": "2026-12-26T18:38:01Z",
+    "method": "Rebuilt the showcase stamp offline using saved repository metadata, the checked-in override and verified artwork digests. The verified showcase tool history is in source_run."
+  }
 }

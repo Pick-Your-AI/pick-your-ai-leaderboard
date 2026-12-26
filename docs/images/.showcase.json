@@ -131,10 +131,10 @@
  "provenance": {
   "fingerprint": "f852f174a9738632c0e5bac1b3dd5e13dd9c5988b0b2d9c34a54f48db2ea9740",
   "first_run_at": "2026-12-18T02:05:42Z",
-  "last_changed_at": "2026-12-26T18:37:33Z",
-  "last_run_at": "2026-12-26T18:37:33Z",
+  "last_changed_at": "2026-12-18T20:20:53Z",
+  "last_run_at": "2026-12-18T20:20:53Z",
   "publisher": "CompleteTech LLC",
-  "run_count": 3,
+  "run_count": 2,
   "skill": "github-showcase-skill",
   "skill_url": "https://github.com/CompleteTech-Skills/github-showcase-skill",
   "skill_version": "1.0.0",

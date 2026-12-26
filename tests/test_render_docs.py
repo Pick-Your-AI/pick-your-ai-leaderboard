@@ -174,6 +174,23 @@ class ShowcaseTests(unittest.TestCase):
         ]
         self.assertEqual(times, sorted(times))
 
+    def test_offline_showcase_refresh_preserves_verified_run_history(self):
+        record = ROOT / "docs/images/showcase-local-render.provenance.json"
+        local_render = json.loads(record.read_text(encoding="utf-8"))
+        source_run = local_render["source_run"]
+        provenance = self.stamp["provenance"]
+        recorded_at = datetime.fromisoformat(local_render["stamp_refresh"]["recorded_at"])
+        last_run_at = datetime.fromisoformat(provenance["last_run_at"])
+
+        self.assertEqual(source_run["first_run_at"], provenance["first_run_at"])
+        if last_run_at > recorded_at:
+            self.assertGreater(provenance["run_count"], source_run["run_count"])
+            return
+
+        for field in ("last_run_at", "last_changed_at", "run_count"):
+            with self.subTest(field=field):
+                self.assertEqual(source_run[field], provenance[field])
+
     def test_showcase_stamp_fingerprints_current_render_inputs(self):
         stamp = self.stamp
         evidence = stamp["evidence"]
