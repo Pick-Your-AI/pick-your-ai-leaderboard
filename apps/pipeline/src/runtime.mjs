@@ -94,6 +94,11 @@ import {
   startGithubContentEditRun,
 } from "./content-edit-inventory.mjs";
 import { normalizationDocumentVersion, privateAttribution } from "./private-attribution.mjs";
+import {
+  privateLocalizationReviewMetadata,
+  materializeLocalizationReviews,
+  assertLocalizationReviewCapture,
+} from "./localization-review-participation.mjs";
 import { retainPhysicalContext } from "./physical-context.mjs";
 import {
   mergeTargetNormalizationVersion,
@@ -112,6 +117,7 @@ import {
   discussionSourceNormalizationVersion,
   githubSnapshotRevision,
   reviewSourceNormalizationVersion,
+  localizationReviewNormalizationVersion,
   relationshipPairNormalizationVersion,
 } from "@pick-your-ai/github";
 import {
@@ -470,88 +476,17 @@ export async function createPipeline(options) {
   const documentationNormalizationSignature = classificationPolicies.documentation.length
     ? digest(["documentation-locales/v2", attributionNormalizationSignature])
     : attributionNormalizationSignature;
-  const verifiedMergeNormalizationSignature = digest([
-    "verified-default-branch-merge-pins/v1",
-    documentationNormalizationSignature,
-  ]);
-  // Retained Project history still participates after active collection stops.
-  // Keep its new semantics in a distinct cache generation for every configuration,
-  // so reprocessing cannot overwrite an earlier frozen normalization dependency.
-  const previousProjectNormalizationSignature = digest([
-    "project-membership-context/v1",
-    verifiedMergeNormalizationSignature,
-    projectWorkstreamMappings,
-  ]);
-  const projectNormalizationSignature = digest([
-    "project-membership-context/v2",
-    verifiedMergeNormalizationSignature,
-    projectWorkstreamMappings,
-  ]);
-  // Every active source rule receives fresh output. The selected release and
-  // authored-notes wrappers also bind the transfer-aware Project generation.
-  const transferAdmissionSignature = (signature) => digest(["github-issue-transfer-admission/v1", signature]);
-  const transferNormalizationSignature = digest([
-    issueTransferMetadataVersion,
-    transferAdmissionSignature(projectNormalizationSignature),
-  ]);
-  const releaseNormalizationSignature = (signature) =>
-    config.releaseInclusionTargets?.length
-      ? digest([
-          dataMode === "public" ? "github-release-inclusion/v2" : "github-release-inclusion/v1",
-          signature,
-          config.releaseInclusionTargets,
-        ])
-      : signature;
+  const localizationReviews = config.policies.some(
+    ({ policy }) => policy.metricId === "localization" && policy.roles?.includes("reviewer"),
+  );
+  // Only explicit reviewer enrollment gains the two-source projection. Preserve
+  // every author-only and unrelated configuration's existing cache identity.
+  const localizationNormalizationSignature = localizationReviews
+    ? digest([localizationReviewNormalizationVersion, documentationNormalizationSignature])
+    : documentationNormalizationSignature;
   const selectedDocumentationPurpose = classificationPolicies.documentation.some(
     (policy) => policy.releaseNotesPaths !== undefined,
   );
-  const purposeNormalizationSignature = (signature) =>
-    selectedDocumentationPurpose ? digest([documentationPurposeVersion, signature]) : signature;
-  const normalizationSignature = purposeNormalizationSignature(
-    releaseNormalizationSignature(transferNormalizationSignature),
-  );
-  // Preserve both accepted histories under this exact configuration. These
-  // keys authorize frozen evidence and delivery hints, never current facts.
-  const previousNormalizationSignatures = [
-    ...new Set([
-      previousProjectNormalizationSignature,
-      transferAdmissionSignature(previousProjectNormalizationSignature),
-      projectNormalizationSignature,
-      transferAdmissionSignature(projectNormalizationSignature),
-      transferNormalizationSignature,
-      releaseNormalizationSignature(previousProjectNormalizationSignature),
-      releaseNormalizationSignature(projectNormalizationSignature),
-      purposeNormalizationSignature(releaseNormalizationSignature(projectNormalizationSignature)),
-    ]),
-  ].filter((signature) => signature !== normalizationSignature);
-  // Corrected typed-history actor admission must not reuse an old User cache
-  // or overwrite the document hash bound by an earlier frozen comparison.
-  // Wrap the complete source generation; unrelated families keep their keys.
-  const typedHistorySignature = (signature) => digest(["typed-history-actor-classification/v1", signature]);
-  const typedHistoryNormalizationSignature = typedHistorySignature(normalizationSignature);
-  // Retain both actual preceding typed-history formats: the original Project
-  // wrapper and the complete release/purpose wrapper before transfer admission.
-  const previousTypedHistoryNormalizationSignatures = [
-    ...new Set(
-      [
-        projectNormalizationSignature,
-        purposeNormalizationSignature(releaseNormalizationSignature(projectNormalizationSignature)),
-      ].map(typedHistorySignature),
-    ),
-  ].filter((signature) => signature !== typedHistoryNormalizationSignature);
-  // Family-specific source rules have separate immutable cache generations.
-  const reviewNormalizationSignature = digest([reviewSourceNormalizationVersion, normalizationSignature]);
-  // Obsolete review semantics cannot authorize a publication. Their validated
-  // plain/default keys still carry migration hints when fresh v3 output is empty.
-  const previousReviewNormalizationSignatures = ["review-source-identity/v1", "review-source-identity/v2"].flatMap(
-    (version) =>
-      [normalizationSignature, ...previousNormalizationSignatures].map((signature) => digest([version, signature])),
-  );
-  const discussionNormalizationSignature = digest([
-    ...(feedbackAuthority.enabled ? [discussionFeedbackContentVersion] : []),
-    discussionSourceNormalizationVersion,
-    normalizationSignature,
-  ]);
   const defaultDeliverySignature = (signature) => digest([defaultDeliveryNormalizationVersion, signature]);
   const relationshipPairSignature = (signature) => digest([relationshipPairNormalizationVersion, signature]);
   // Preserve every preceding document hash. The outer wrapper includes the
@@ -574,89 +509,215 @@ export async function createPipeline(options) {
         ),
       ),
     );
-  const frozenNormalizationSignatures = [
-    defaultDeliverySignature(typedHistoryNormalizationSignature),
-    typedHistoryNormalizationSignature,
-    ...previousTypedHistoryNormalizationSignatures.flatMap((signature) => [
-      signature,
-      defaultDeliverySignature(signature),
-    ]),
-    defaultDeliverySignature(normalizationSignature),
-    defaultDeliverySignature(reviewNormalizationSignature),
-    defaultDeliverySignature(discussionNormalizationSignature),
-    discussionNormalizationSignature,
-    reviewNormalizationSignature,
-    normalizationSignature,
-    ...previousNormalizationSignatures.flatMap((signature) =>
-      [
-        signature,
-        digest([reviewSourceNormalizationVersion, signature]),
-        digest([discussionSourceNormalizationVersion, signature]),
-      ].flatMap((familySignature) => [familySignature, defaultDeliverySignature(familySignature)]),
-    ),
-    verifiedMergeNormalizationSignature,
-    documentationNormalizationSignature,
-    attributionNormalizationSignature,
-    normalizationPolicySignature,
-  ];
-  if (classificationPolicies.documentation.length) {
-    const previousDocumentationSignature = digest(["documentation-locales/v1", attributionNormalizationSignature]);
-    // Both historical locale formats bind the complete active classification.
-    // Retain the earlier verified-merge wrapper without reclassifying old rows.
-    frozenNormalizationSignatures.push(
-      previousDocumentationSignature,
-      digest(["verified-default-branch-merge-pins/v1", previousDocumentationSignature]),
+  const buildSignatureNamespace = (baseLocalizationSignature) => {
+    const verifiedMerge = digest(["verified-default-branch-merge-pins/v1", baseLocalizationSignature]);
+    // Retained Project history still participates after active collection stops.
+    // Keep its new semantics in a distinct cache generation for every configuration,
+    // so reprocessing cannot overwrite an earlier frozen normalization dependency.
+    const previousProject = digest(["project-membership-context/v1", verifiedMerge, projectWorkstreamMappings]);
+    const project = digest(["project-membership-context/v2", verifiedMerge, projectWorkstreamMappings]);
+    // Every active source rule receives fresh output. The selected release and
+    // authored-notes wrappers also bind the transfer-aware Project generation.
+    const transferAdmission = (signature) => digest(["github-issue-transfer-admission/v1", signature]);
+    const transfer = digest([issueTransferMetadataVersion, transferAdmission(project)]);
+    const release = (signature) =>
+      config.releaseInclusionTargets?.length
+        ? digest([
+            dataMode === "public" ? "github-release-inclusion/v2" : "github-release-inclusion/v1",
+            signature,
+            config.releaseInclusionTargets,
+          ])
+        : signature;
+    const purpose = (signature) =>
+      selectedDocumentationPurpose ? digest([documentationPurposeVersion, signature]) : signature;
+    const base = purpose(release(transfer));
+    // Preserve both accepted histories under this exact configuration. These
+    // keys authorize frozen evidence and delivery hints, never current facts.
+    const previous = [
+      ...new Set([
+        previousProject,
+        transferAdmission(previousProject),
+        project,
+        transferAdmission(project),
+        transfer,
+        release(previousProject),
+        release(project),
+        purpose(release(project)),
+      ]),
+    ].filter((signature) => signature !== base);
+    // Corrected typed-history actor admission must not reuse an old User cache
+    // or overwrite the document hash bound by an earlier frozen comparison.
+    // Wrap the complete source generation; unrelated families keep their keys.
+    const typedHistory = (signature) => digest(["typed-history-actor-classification/v1", signature]);
+    const typedHistoryCurrent = typedHistory(base);
+    // Retain both actual preceding typed-history formats: the original Project
+    // wrapper and the complete release/purpose wrapper before transfer admission.
+    const previousTypedHistory = [...new Set([project, purpose(release(project))].map(typedHistory))].filter(
+      (signature) => signature !== typedHistoryCurrent,
     );
-  }
-  // The standalone locale adapter already bound every documentation rule. Its
-  // cache can authorize historical identities only when no research policy is
-  // omitted from that format; unclassified legacy keys cannot supply the gap.
-  if (!classificationPolicies.research.length)
-    frozenNormalizationSignatures.push(
-      digest([
-        normalizationDocumentVersion,
-        digest(["current-state-selection-v1", dataMode, policySignatures]),
-        classificationPolicies.documentation,
+    // Family-specific source rules have separate immutable cache generations.
+    const review = digest([reviewSourceNormalizationVersion, base]);
+    // Obsolete review semantics cannot authorize a publication. Their validated
+    // plain/default keys still carry migration hints when fresh v3 output is empty.
+    const previousReview = ["review-source-identity/v1", "review-source-identity/v2"].flatMap((version) =>
+      [base, ...previous].map((signature) => digest([version, signature])),
+    );
+    const discussion = digest([
+      ...(feedbackAuthority.enabled ? [discussionFeedbackContentVersion] : []),
+      discussionSourceNormalizationVersion,
+      base,
+    ]);
+    const frozen = [
+      defaultDeliverySignature(typedHistoryCurrent),
+      typedHistoryCurrent,
+      ...previousTypedHistory.flatMap((signature) => [signature, defaultDeliverySignature(signature)]),
+      defaultDeliverySignature(base),
+      defaultDeliverySignature(review),
+      defaultDeliverySignature(discussion),
+      discussion,
+      review,
+      base,
+      ...previous.flatMap((signature) =>
+        [
+          signature,
+          digest([reviewSourceNormalizationVersion, signature]),
+          digest([discussionSourceNormalizationVersion, signature]),
+        ].flatMap((familySignature) => [familySignature, defaultDeliverySignature(familySignature)]),
+      ),
+      verifiedMerge,
+      baseLocalizationSignature,
+      documentationNormalizationSignature,
+      attributionNormalizationSignature,
+      normalizationPolicySignature,
+    ];
+    if (classificationPolicies.documentation.length) {
+      const previousDocumentationSignature = digest(["documentation-locales/v1", attributionNormalizationSignature]);
+      // Both historical locale formats bind the complete active classification.
+      // Retain the earlier verified-merge wrapper without reclassifying old rows.
+      frozen.push(
+        previousDocumentationSignature,
+        digest(["verified-default-branch-merge-pins/v1", previousDocumentationSignature]),
+      );
+    }
+    // The standalone locale adapter already bound every documentation rule. Its
+    // cache can authorize historical identities only when no research policy is
+    // omitted from that format; unclassified legacy keys cannot supply the gap.
+    if (!classificationPolicies.research.length)
+      frozen.push(
+        digest([
+          normalizationDocumentVersion,
+          digest(["current-state-selection-v1", dataMode, policySignatures]),
+          classificationPolicies.documentation,
+        ]),
+      );
+    // A preceding field generation still binds its exact frozen identities and
+    // empty corrected markers after the family or classification policy changes.
+    frozen.push(...frozen.map(fieldChangeSignature));
+    // Preserve the existing triage keys after field wrapping, never field(triage).
+    frozen.push(
+      ...[base, typedHistoryCurrent, review, discussion].flatMap((signature) => [
+        triageMetadataSignature(signature),
+        triageMetadataSignature(defaultDeliverySignature(signature)),
+        triageMetadataSignature(fieldChangeSignature(signature)),
+        triageMetadataSignature(fieldChangeSignature(defaultDeliverySignature(signature))),
       ]),
     );
-  // A preceding field generation still binds its exact frozen identities and
-  // empty corrected markers after the family or classification policy changes.
-  frozenNormalizationSignatures.push(...frozenNormalizationSignatures.map(fieldChangeSignature));
-  // Preserve the existing triage keys after field wrapping, never field(triage).
-  frozenNormalizationSignatures.push(
-    ...[
-      normalizationSignature,
-      typedHistoryNormalizationSignature,
-      reviewNormalizationSignature,
-      discussionNormalizationSignature,
-    ].flatMap((signature) => [
-      triageMetadataSignature(signature),
-      triageMetadataSignature(defaultDeliverySignature(signature)),
-      triageMetadataSignature(fieldChangeSignature(signature)),
-      triageMetadataSignature(fieldChangeSignature(defaultDeliverySignature(signature))),
-    ]),
-  );
-  // Pair conservation is an outer generation: it never changes the preceding
-  // family or delivery key. Old rows remain available for exact frozen binding,
-  // but affected old semantics cannot authorize a current result.
-  const relationshipPairNormalizationSignatures = new Set(frozenNormalizationSignatures.map(relationshipPairSignature));
-  const identityNormalizationSignatures = [
-    ...new Set([...frozenNormalizationSignatures, ...relationshipPairNormalizationSignatures]),
-  ];
-  const mergeTargetBaseSignatures = [...new Set([normalizationSignature, ...previousNormalizationSignatures])];
+    // Pair conservation is an outer generation: it never changes the preceding
+    // family or delivery key. Old rows remain available for exact frozen binding,
+    // but affected old semantics cannot authorize a current result.
+    const relationshipPairSignatures = new Set(frozen.map(relationshipPairSignature));
+    const identitySignatures = [...new Set([...frozen, ...relationshipPairSignatures])];
+    const mergeTargetBaseSignatures = [...new Set([base, ...previous])];
+    const pairGenerationsFor = (family, document = null, policySignature = undefined) => {
+      let familyBase =
+        family === "reviews"
+          ? review
+          : family === "discussions"
+            ? discussion
+            : ["relationships", "project_history", "issue_field_history"].includes(family)
+              ? typedHistoryCurrent
+              : base;
+      const marker = document?.pullRequestMergeTargetNormalization;
+      if (marker !== undefined) {
+        if (
+          family !== "pull_requests" ||
+          marker?.schemaVersion !== mergeTargetNormalizationVersion ||
+          marker.baseSignature !== base
+        )
+          return [];
+        familyBase = mergeTargetGenerationSignature(familyBase, marker.generation, digest);
+      }
+      const generations = normalizationGenerations(familyBase).filter((generation) => generation.relationshipPair);
+      // Static pair dependencies must retain every semantic marker required by
+      // their admitted key, even when corrected triage output contains no facts.
+      if (
+        generations.some((generation) => generation.signature === policySignature && generation.triageMetadata) &&
+        document?.triageMetadataNormalizationVersion !== triageMetadataNormalizationVersion
+      )
+        fail("relationship_pair_normalization_obsolete");
+      return generations.map((generation) => generation.signature);
+    };
+    return {
+      verifiedMerge,
+      previousProject,
+      project,
+      transfer,
+      base,
+      previous,
+      typedHistoryCurrent,
+      previousTypedHistory,
+      review,
+      previousReview,
+      discussion,
+      frozen,
+      relationshipPairSignatures,
+      identitySignatures,
+      mergeTargetBaseSignatures,
+      pairGenerationsFor,
+    };
+  };
+  const currentNamespace = buildSignatureNamespace(localizationNormalizationSignature);
+  // Pre-upgrade snapshots published under a policy already listing localization
+  // reviewer keep their exact predecessor signature namespace for frozen reads.
+  const predecessorLocalizationNamespace = localizationReviews
+    ? buildSignatureNamespace(documentationNormalizationSignature)
+    : null;
+  const verifiedMergeNormalizationSignature = currentNamespace.verifiedMerge;
+  const previousProjectNormalizationSignature = currentNamespace.previousProject;
+  const projectNormalizationSignature = currentNamespace.project;
+  const transferNormalizationSignature = currentNamespace.transfer;
+  const normalizationSignature = currentNamespace.base;
+  const previousNormalizationSignatures = currentNamespace.previous;
+  const typedHistoryNormalizationSignature = currentNamespace.typedHistoryCurrent;
+  const previousTypedHistoryNormalizationSignatures = currentNamespace.previousTypedHistory;
+  const reviewNormalizationSignature = currentNamespace.review;
+  const previousReviewNormalizationSignatures = currentNamespace.previousReview;
+  const discussionNormalizationSignature = currentNamespace.discussion;
+  const relationshipPairNormalizationSignatures = new Set([
+    ...currentNamespace.relationshipPairSignatures,
+    ...(predecessorLocalizationNamespace ? predecessorLocalizationNamespace.relationshipPairSignatures : []),
+  ]);
+  const identityNormalizationSignatures = predecessorLocalizationNamespace
+    ? [...new Set([...currentNamespace.identitySignatures, ...predecessorLocalizationNamespace.identitySignatures])]
+    : currentNamespace.identitySignatures;
+  const mergeTargetBaseSignatures = currentNamespace.mergeTargetBaseSignatures;
+  const frozenMergeTargetBaseSignatures = predecessorLocalizationNamespace
+    ? [...new Set([normalizationSignature, predecessorLocalizationNamespace.base])]
+    : [normalizationSignature];
   const mergeTargetWrappers = () => [
     { version: fieldChangeNormalizationVersion, signature: fieldChangeSignature },
     { version: relationshipPairNormalizationVersion, signature: relationshipPairSignature },
     { version: triageMetadataNormalizationVersion, signature: triageMetadataSignature },
   ];
-  async function validateMergeTargetRow(row, cutoff = null, current = true) {
+  async function validateMergeTargetRow(row, cutoff = null, current = true, allowedBaseSignatures = null) {
     const marker = row.document.pullRequestMergeTargetNormalization;
     const repository = config.repositories.find((entry) => entry.id === Number(row.repository_id));
+    const baseSignatures = allowedBaseSignatures ?? (current ? [normalizationSignature] : mergeTargetBaseSignatures);
     if (
       row.family !== "pull_requests" ||
       !repository ||
       !mergeTargetRepositoryIds.includes(repository.id) ||
-      !(current ? [normalizationSignature] : mergeTargetBaseSignatures).includes(marker?.baseSignature)
+      !baseSignatures.includes(marker?.baseSignature)
     )
       fail("merge_target_source_scope_mismatch");
     validateMergeTargetGeneration(
@@ -669,40 +730,21 @@ export async function createPipeline(options) {
     );
     return readMergeTargetNormalization(row.document, row, repository, cutoff);
   }
-  const currentPairGenerationsFor = (family, document = null, policySignature = undefined) => {
-    let base =
-      family === "reviews"
-        ? reviewNormalizationSignature
-        : family === "discussions"
-          ? discussionNormalizationSignature
-          : ["relationships", "project_history", "issue_field_history"].includes(family)
-            ? typedHistoryNormalizationSignature
-            : normalizationSignature;
-    const marker = document?.pullRequestMergeTargetNormalization;
-    if (marker !== undefined) {
-      if (
-        family !== "pull_requests" ||
-        marker?.schemaVersion !== mergeTargetNormalizationVersion ||
-        marker.baseSignature !== normalizationSignature
-      )
-        return [];
-      base = mergeTargetGenerationSignature(base, marker.generation, digest);
-    }
-    const generations = normalizationGenerations(base).filter((generation) => generation.relationshipPair);
-    // Static pair dependencies must retain every semantic marker required by
-    // their admitted key, even when corrected triage output contains no facts.
-    if (
-      generations.some((generation) => generation.signature === policySignature && generation.triageMetadata) &&
-      document?.triageMetadataNormalizationVersion !== triageMetadataNormalizationVersion
-    )
-      fail("relationship_pair_normalization_obsolete");
-    return generations.map((generation) => generation.signature);
-  };
+  const currentPairGenerationsFor = currentNamespace.pairGenerationsFor;
   const currentPairSignatures = [
     ...new Set(
       ["reviews", "discussions", "relationships", "issues"].flatMap((family) => currentPairGenerationsFor(family)),
     ),
   ];
+  const predecessorLocalizationPairSignatures = predecessorLocalizationNamespace
+    ? [
+        ...new Set(
+          ["reviews", "discussions", "relationships", "issues"].flatMap((family) =>
+            predecessorLocalizationNamespace.pairGenerationsFor(family),
+          ),
+        ),
+      ]
+    : [];
   const pairAuthorityOptions = {
     repositories: config.repositories,
     dataMode,
@@ -719,14 +761,29 @@ export async function createPipeline(options) {
     const transfer = await readIssueTransferAuthority(tx, request);
     return readRelationshipPairAuthority(tx, { ...pairAuthorityOptions, ...request, transfer });
   }
-  const capturedPairAuthority = (tx, authorization, transfer, repositoryIds, historyBudget = false) =>
-    readCapturedRelationshipPairAuthority(tx, authorization.relationshipPairEvidence, {
-      ...pairAuthorityOptions,
+  const capturedPairAuthority = (tx, authorization, transfer, repositoryIds, historyBudget = false) => {
+    const predecessorLocalization = localizationReviews && authorization.localizationReviewEvidence === undefined;
+    const pairOptions = predecessorLocalization
+      ? {
+          ...pairAuthorityOptions,
+          generationsFor: predecessorLocalizationNamespace.pairGenerationsFor,
+          signatures: predecessorLocalizationPairSignatures,
+          mergeTarget: {
+            ...pairAuthorityOptions.mergeTarget,
+            baseSignature: predecessorLocalizationNamespace.base,
+            validate: (row, cutoff = null) =>
+              validateMergeTargetRow(row, cutoff, true, [predecessorLocalizationNamespace.base]),
+          },
+        }
+      : pairAuthorityOptions;
+    return readCapturedRelationshipPairAuthority(tx, authorization.relationshipPairEvidence, {
+      ...pairOptions,
       transfer,
       sources: authorization.sources,
       repositoryIds,
       historyBudget,
     });
+  };
   const verifyConfig = options.verifyConfiguration ?? (async () => false);
   const discoveryAuthorityBinding = Object.freeze({
     configurationHash: policyDigest(c.metrics.stableJSON(config)),
@@ -788,6 +845,15 @@ export async function createPipeline(options) {
   async function readNormalizationEvidence(tx, authorization, historyBudget = false) {
     const binding = authorization.identityEvidence;
     if (binding === undefined) return null;
+    const hasLocalizationReviewCapture = authorization.localizationReviewEvidence !== undefined;
+    if (!localizationReviews && hasLocalizationReviewCapture) fail("localization_review_normalization_obsolete");
+    const predecessorLocalizationRead = localizationReviews && !hasLocalizationReviewCapture;
+    const allowedIdentitySignatures = predecessorLocalizationRead
+      ? predecessorLocalizationNamespace.identitySignatures
+      : currentNamespace.identitySignatures;
+    const allowedMergeTargetBase = predecessorLocalizationRead
+      ? predecessorLocalizationNamespace.base
+      : normalizationSignature;
     requireThat(
       binding?.schemaVersion === "pipeline-identity-evidence/v1" &&
         Array.isArray(binding.normalizationHashes) &&
@@ -840,7 +906,8 @@ export async function createPipeline(options) {
         historyBudget
           ? `WITH retained AS MATERIALIZED (${normalizationQuery}),
             bounded AS MATERIALIZED (
-              SELECT retained.*,CASE WHEN document ? 'pullRequestMergeTargetNormalization' THEN
+              SELECT retained.*,CASE WHEN document ? 'pullRequestMergeTargetNormalization'
+                OR document ? 'localizationReviewNormalizationVersion' THEN
                 jsonb_build_object('subjectId',source_document->'subjectId','sourceUrl',source_document->'sourceUrl',
                   'sourceRevision',source_document->'sourceRevision') END AS source_binding
               FROM retained
@@ -860,7 +927,7 @@ export async function createPipeline(options) {
           binding.normalizationHashes,
           // Legacy documents still bind historical frozen actor evidence;
           // only signatures covering every current source classification are eligible.
-          identityNormalizationSignatures,
+          allowedIdentitySignatures,
           authorization.sources.map((source) => source.repositoryId),
           normalizationSources === undefined
             ? null
@@ -870,9 +937,9 @@ export async function createPipeline(options) {
                   document_hash: entry.documentHash,
                 })),
               ),
-          historyBudget ? 10001 : 10000 * identityNormalizationSignatures.length + 1,
+          historyBudget ? 10001 : 10000 * allowedIdentitySignatures.length + 1,
           mergeTargetNormalizationVersion,
-          normalizationSignature,
+          allowedMergeTargetBase,
         ],
       )
     ).rows;
@@ -946,10 +1013,45 @@ export async function createPipeline(options) {
           fail("merge_target_frozen_normalization_unavailable");
         continue;
       }
-      await validateMergeTargetRow(row, mergeAuthorization?.cutoff ?? null);
+      await validateMergeTargetRow(row, mergeAuthorization?.cutoff ?? null, true, [allowedMergeTargetBase]);
+    }
+    if (hasLocalizationReviewCapture) {
+      assertLocalizationReviewNormalizer();
+      for (const row of retained) {
+        if (!["pull_requests", "reviews"].includes(row.family)) continue;
+        if (row.document.localizationReviewNormalizationVersion !== localizationReviewNormalizationVersion)
+          fail("localization_review_normalization_obsolete");
+        privateLocalizationReviewMetadata(row.document, { ...row, document: row.source_document }, true);
+      }
+      assertLocalizationReviewCapture(
+        authorization.localizationReviewEvidence,
+        retained,
+        classificationPolicies.documentation,
+        digest,
+      );
+    } else if (localizationReviews) {
+      // Pre-upgrade frozen publications lacked native localization reviewer proof.
+      // Admit only predecessor-namespace rows carrying no native reviewer markers.
+      for (const row of retained) {
+        if (
+          row.document.localizationReviewNormalizationVersion !== undefined ||
+          row.document.facts.some((fact) => fact.metricId === "localization" && fact.role === "reviewer")
+        )
+          fail("localization_review_normalization_obsolete");
+        privateLocalizationReviewMetadata(row.document, { ...row, document: row.source_document }, false);
+      }
     }
     return retained;
   }
+  const assertLocalizationReviewNormalizer = () => {
+    if (
+      localizationReviews &&
+      (providedNormalizer === undefined || providedNormalizer === null
+        ? c.github?.localizationReviewNormalizationVersion
+        : options.localizationReviewNormalizationVersion) !== localizationReviewNormalizationVersion
+    )
+      fail("localization_review_normalizer_version_unverified");
+  };
   const reviewEvidenceCurrent = (row) =>
     row.family !== "reviews" ||
     (digest(row.document) === row.document_hash &&
@@ -990,7 +1092,11 @@ export async function createPipeline(options) {
   const relationshipPairGenerationCurrent = (row) =>
     relationshipPairNormalizationSignatures.has(row.policy_signature) ||
     (row.document.pullRequestMergeTargetNormalization !== undefined &&
-      currentPairGenerationsFor(row.family, row.document).includes(row.policy_signature));
+      (currentPairGenerationsFor(row.family, row.document).includes(row.policy_signature) ||
+        (predecessorLocalizationNamespace !== null &&
+          predecessorLocalizationNamespace
+            .pairGenerationsFor(row.family, row.document)
+            .includes(row.policy_signature))));
   const relationshipPairEvidenceCurrent = (row) =>
     (!hasRelationshipPairClaims(row.document) &&
       !hasRelationshipPairMarker(row.document) &&
@@ -1280,6 +1386,7 @@ export async function createPipeline(options) {
       !fieldChange &&
       !triageMetadata &&
       decision === null &&
+      authorization.localizationReviewEvidence === undefined &&
       authorization.issueTransferEvidence?.bindings.length === 0 &&
       transferAuthority.rows.length === 0 &&
       canonical([...transferAuthority.repositoryIds].sort()) === canonical([...selectedIds].sort());
@@ -1367,6 +1474,8 @@ export async function createPipeline(options) {
           canonical(authorization.identityEvidence)) ||
       canonical(retained.document.identityAuthorization?.issueTransferEvidence) !==
         canonical(authorization.issueTransferEvidence) ||
+      canonical(retained.document.identityAuthorization?.localizationReviewEvidence) !==
+        canonical(authorization.localizationReviewEvidence) ||
       canonical(retained.document.identityAuthorization?.discussionFeedbackEvidence) !==
         canonical(authorization.discussionFeedbackEvidence) ||
       canonical(retained.document.identityAuthorization?.relationshipPairEvidence) !==
@@ -1936,6 +2045,7 @@ export async function createPipeline(options) {
           assertAuthorized: () => assertRunConfiguration(),
           verifyDiscussionFeedbackSource: (input) => feedbackStore.verifyInput(input),
           documentationPolicies: config.documentationPolicies ?? [],
+          localizationReviews,
           researchPolicies: config.researchPolicies ?? [],
           releaseInclusionTargets: config.releaseInclusionTargets ?? [],
           ...(mergeTargetRepositoryIds.length ? { pullRequestMergeTargetRepositoryIds: mergeTargetRepositoryIds } : {}),
@@ -2536,6 +2646,7 @@ export async function createPipeline(options) {
             generation.relationshipPair === relationshipPair,
         ).signature;
       const assertRowNormalizer = () => {
+        assertLocalizationReviewNormalizer();
         if (mergeTargetSource) assertMergeTargetNormalizer();
         if (row.family === "reviews") assertReviewNormalizer();
         if (row.family === "discussions") assertDiscussionNormalizer();
@@ -2571,6 +2682,9 @@ export async function createPipeline(options) {
         if (
           currentHistoryNormalizer &&
           currentProjectNormalizer &&
+          (!localizationReviews ||
+            !["pull_requests", "reviews"].includes(row.family) ||
+            cached.document.localizationReviewNormalizationVersion === localizationReviewNormalizationVersion) &&
           (!mergeTargetSource ||
             cached.document.pullRequestMergeTargetNormalization?.generation === mergeTargetPass.generation) &&
           (!fieldChange || cached.document.fieldChangeNormalizationVersion === fieldChangeNormalizationVersion) &&
@@ -2604,6 +2718,7 @@ export async function createPipeline(options) {
           }) &&
           hasDispatchEvidence(cached.document, dispatch, row)
         ) {
+          privateLocalizationReviewMetadata(cached.document, row, localizationReviews);
           if (mergeTargetSource) {
             await validateMergeTargetRow(
               { ...row, ...cached, source_document: row.document },
@@ -2838,6 +2953,7 @@ export async function createPipeline(options) {
         syntheticFactIds = [...output.syntheticFactIds];
       }
       const document = {
+        ...privateLocalizationReviewMetadata(output, row, localizationReviews),
         ...(relationshipPair ? { relationshipPairNormalizationVersion } : {}),
         ...(mergeTargetSource
           ? {
@@ -3279,6 +3395,7 @@ export async function createPipeline(options) {
     );
     const ready = () => {
       assertRunConfiguration();
+      assertLocalizationReviewNormalizer();
       if (hasReviewSources) assertReviewNormalizer();
       if (hasDiscussionSources) assertDiscussionNormalizer();
       if (hasDefaultDeliverySources) assertDefaultDeliveryNormalizer();
@@ -3358,6 +3475,25 @@ export async function createPipeline(options) {
         context: scope.context ?? "event",
       },
     ).outputs;
+    const localeReviewProjection = localizationReviews
+      ? materializeLocalizationReviews(
+          normalized.filter(
+            (entry) =>
+              !suppressedArtifactIds.has(entry.document.localizationMergeSource?.artifactId) &&
+              !suppressedArtifactIds.has(entry.document.localizationReviewSource?.artifactId),
+          ),
+          classificationPolicies.documentation,
+          digest,
+        )
+      : null;
+    if (localeReviewProjection) {
+      outputs.push({
+        facts: localeReviewProjection.facts,
+        actors: [],
+        evidence: localeReviewProjection.evidence,
+        ...(dataMode === "synthetic" ? { isSynthetic: true } : {}),
+      });
+    }
     let decidedProjection = null;
     if (
       scopedDecisionCapture !== null &&
@@ -3840,6 +3976,7 @@ export async function createPipeline(options) {
           // hash-only historical captures can otherwise be ambiguous across families.
           normalizationSources,
         },
+        ...(localeReviewProjection === null ? {} : { localizationReviewEvidence: localeReviewProjection.capture }),
         ...mergeTargetAuthorization(scope, observationCutoff),
         issueTransferEvidence: transferAuthority.capture,
         ...(scopedDecisionCapture === null ? {} : { pullRequestDecisionEvidence: scopedDecisionCapture }),
@@ -5857,7 +5994,7 @@ export async function createPipeline(options) {
           JOIN leaderboard_ingestion.source_facts f USING(fact_key) WHERE f.repository_id=ANY($1::bigint[]) AND
             (n.policy_signature=ANY($2::text[]) OR
              (n.document->'pullRequestMergeTargetNormalization'->>'schemaVersion'=$4 AND
-              n.document->'pullRequestMergeTargetNormalization'->>'baseSignature'=$5))
+              n.document->'pullRequestMergeTargetNormalization'->>'baseSignature'=ANY($5::text[])))
           AND EXISTS(SELECT 1 FROM jsonb_array_elements(n.document->'facts') item WHERE item->>'id'=$3)
           ORDER BY n.fact_key,n.policy_signature LIMIT 10001 FOR SHARE OF n`,
             [
@@ -5865,7 +6002,7 @@ export async function createPipeline(options) {
               identityNormalizationSignatures,
               factId,
               mergeTargetNormalizationVersion,
-              normalizationSignature,
+              frozenMergeTargetBaseSignatures,
             ],
           )
         ).rows;
@@ -5874,7 +6011,7 @@ export async function createPipeline(options) {
           if (digest(row.document) !== row.document_hash || row.document.isSynthetic !== (dataMode === "synthetic"))
             fail("normalization_integrity_error");
           if (row.document.pullRequestMergeTargetNormalization !== undefined) {
-            await validateMergeTargetRow(row);
+            await validateMergeTargetRow(row, null, true, frozenMergeTargetBaseSignatures);
           }
         }
         const views = candidates
