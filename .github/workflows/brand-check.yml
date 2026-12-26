@@ -10,9 +10,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   brand-check:
-    uses: Pick-Your-AI/pick-your-ai-brand-kit/.github/workflows/brand-check.yml@v1
+    uses: Pick-Your-AI/pick-your-ai-brand-kit/.github/workflows/brand-check.yml@0617974056dcc5370feddb6d15ca3113bc437d04 # v1.0.2
     with:
       mode: warn # switch to enforce when the warning period ends
-      kit-ref: v1 # keep equal to the @ref above
+      kit-ref: 0617974056dcc5370feddb6d15ca3113bc437d04 # v1.0.2
