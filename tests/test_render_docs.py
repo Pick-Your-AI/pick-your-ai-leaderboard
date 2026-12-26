@@ -103,6 +103,16 @@ class ReadmeRuntimeTests(unittest.TestCase):
                 self.assertTrue(row.startswith(f"| `{command}` |"), row)
                 self.assertIn(command, self.runtime_guide)
 
+    def test_browser_command_documents_pinned_chromium_setup(self):
+        row = next(line for line in self.readme.splitlines() if line.startswith("| `npm run test:browser` |"))
+        self.assertIn("`npx --no-install playwright install chromium` first", row)
+        self.assertIn("](docs/ui-validation.md#run-locally-or-on-a-fork)", row)
+
+    def test_wall_soak_command_documents_headful_setup(self):
+        row = next(line for line in self.readme.splitlines() if line.startswith("| ") and "npm run test:wall-soak" in line)
+        self.assertTrue(row.startswith("| `WALL_SOAK_HEADFUL=1 npm run test:wall-soak` |"), row)
+        self.assertIn("](docs/public-wall-soak.md)", row)
+
     def test_repository_layout_identifies_separate_webhook_receiver(self):
         service = next(line for line in self.readme.splitlines() if line.startswith("| `apps/service` |"))
         ingestion = next(line for line in self.readme.splitlines() if line.startswith("| `packages/ingestion` |"))

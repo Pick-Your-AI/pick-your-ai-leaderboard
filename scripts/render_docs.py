@@ -211,8 +211,8 @@ For collection with an approved host module, follow the [worker entrypoint guide
 | `npm run format:check` | Verify Prettier formatting across the repository |
 | `npm run typecheck` | Run formatting check plus TypeScript typechecking across workspaces |
 | `npm test` | Run Node.js unit and integration tests across `packages/`, `apps/`, and `infra/` |
-| `npm run test:browser` | Typecheck browser suite and run Playwright + axe-core accessibility tests |
-| `npm run test:wall-soak` | Build and run live-wall soak assertions and Playwright soak checks |
+| `npm run test:browser` | Typecheck the browser suite and run Playwright and axe-core accessibility tests. On a fresh machine, run `npx --no-install playwright install chromium` first to install the pinned Chromium. See [the local browser setup](docs/ui-validation.md#run-locally-or-on-a-fork) for system dependencies. |
+| `WALL_SOAK_HEADFUL=1 npm run test:wall-soak` | Run the eight-hour live-wall soak with real tab visibility checks. Install the pinned Chromium as above and see [the soak guide](docs/public-wall-soak.md) for display and clean tracked tree requirements. |
 | `npm run db:migrate` | Apply pending PostgreSQL schema migrations in `infra/db/` |
 | `ALLOW_LOCAL_DB_ROLLBACK=1 npm run db:rollback` | Roll back the most recent migration in the local database |
 | `ALLOW_SYNTHETIC_FIXTURES=1 npm run db:seed:synthetic` | Seed explicitly synthetic fixtures into a local database |
