@@ -1,18 +1,61 @@
 {
- "config_sha256": "bd2386d654a06b2602ae9a379db613a44b7718a69e59e596c1aa59b3a6519e56",
- "fingerprint": "e5527e97ba6642a608c29c3fd606c7b3f7b62f5d4ccfdc123b37871cc0af7fe8",
+ "config_sha256": "300b5450ece5975a6c6b35a7550fd3e8921fad5cd5d31a727fdd69af2f4db4e1",
+ "evidence": {
+  "config_sha256": "300b5450ece5975a6c6b35a7550fd3e8921fad5cd5d31a727fdd69af2f4db4e1",
+  "inputs": {
+   "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
+   "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
+   "language": "JavaScript",
+   "license": "MIT",
+   "override_sha256": "141e8ac29a0111a993d9343dfedbde34dc7f99022b96e2914d57fb603d276163",
+   "owner": "Pick-Your-AI",
+   "repo": "pick-your-ai-leaderboard",
+   "topics": [
+    "community",
+    "contributors",
+    "github-api",
+    "infrastructure",
+    "javascript",
+    "leaderboard",
+    "metrics",
+    "open-source",
+    "pick-your-ai",
+    "python"
+   ],
+   "type": "infrastructure",
+   "visibility": "public"
+  },
+  "missing": [],
+  "outputs": {
+   "README.md": {
+    "sha256": "e2178116230c964bdb7cadd2403e599df74146c8fc00cc7141f53279d085ac89"
+   },
+   "docs/images/banner.png": {
+    "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f"
+   },
+   "docs/images/card.svg": {
+    "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee"
+   }
+  },
+  "pending_jobs": false,
+  "scope": "recorded-outputs",
+  "version": 1
+ },
+ "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
  "inputs": {
-  "description": "Public contributor recognition for Pick Your AI: leaderboard delivery plan, metric definitions, evidence and governance.",
+  "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
   "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
   "language": "JavaScript",
   "license": "MIT",
-  "override_sha256": null,
+  "override_sha256": "141e8ac29a0111a993d9343dfedbde34dc7f99022b96e2914d57fb603d276163",
   "owner": "Pick-Your-AI",
   "repo": "pick-your-ai-leaderboard",
   "topics": [
    "community",
    "contributors",
    "github-api",
+   "infrastructure",
+   "javascript",
    "leaderboard",
    "metrics",
    "open-source",
@@ -24,44 +67,89 @@
  },
  "outputs": {
   "banner.png": {
-   "bytes": 70870,
+   "bytes": 97565,
    "chips": [
     {
      "box": [
       520,
-      240.1,
+      239.4,
+      111.4,
+      38
+     ],
+     "kind": "key",
+     "source": "override",
+     "text": "Project 6"
+    },
+    {
+     "box": [
+      643.4,
+      239.4,
       118.7,
       38
      ],
      "kind": "attr",
-     "source": "manifest",
+     "source": "override",
      "text": "Node 24+"
     },
     {
      "box": [
-      650.7,
-      240.1,
+      774.1,
+      239.4,
+      129.8,
+      38
+     ],
+     "kind": "attr",
+     "source": "override",
+     "text": "TypeScript"
+    },
+    {
+     "box": [
+      916.0,
+      239.4,
       63.6,
       38
      ],
      "kind": "attr",
-     "source": "license",
+     "source": "override",
      "text": "MIT"
     }
    ],
-   "icon_source": "repo",
+   "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
+   "icon_source": "override",
    "px": [
     2560,
     720
    ],
    "repository_id": 1422874501,
    "scale": 2,
-   "sha256": "ce1fd6b88959401d933a60c1ca3d6d3d8432a5ce2d78b9666632fa66255a7d1f"
+   "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f"
   },
   "card.svg": {
-   "bytes": 21125,
+   "bytes": 25821,
+   "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
    "repository_id": 1422874501,
-   "sha256": "3dcaaf18ad2d89c696673d9eae2594438b3ef9195306e3fc56b074feea57af05"
+   "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee"
+  }
+ },
+ "provenance": {
+  "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
+  "first_run_at": "2026-12-18T02:05:42Z",
+  "last_changed_at": "2026-12-18T20:20:53Z",
+  "last_run_at": "2026-12-18T20:20:53Z",
+  "publisher": "CompleteTech LLC",
+  "run_count": 2,
+  "skill": "github-showcase-skill",
+  "skill_url": "https://github.com/CompleteTech-Skills/github-showcase-skill",
+  "skill_version": "1.0.0",
+  "standard": "ct-std-v1",
+  "surfaces": [
+   "README.md",
+   "docs/images/banner.png",
+   "docs/images/card.svg"
+  ],
+  "target": {
+   "id": "Pick-Your-AI/pick-your-ai-leaderboard",
+   "kind": "repo"
   }
  },
  "schema": 1,

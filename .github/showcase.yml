@@ -1,0 +1,9 @@
+# Showcase overrides (content only; colours and fonts come from the github-showcase-skill brand data).
+for: Pick-Your-AI/pick-your-ai-leaderboard
+icon: assets/icon.png
+readme:
+  managed: true
+subtitle: "Evidence-backed contributor portfolios and leaderboards"
+chips:
+  key: ["Project 6"]
+  attrs: ["Node 24+", "TypeScript", "MIT"]
