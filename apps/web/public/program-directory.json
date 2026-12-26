@@ -1,6 +1,6 @@
 {
   "schemaVersion": "program-directory/v1",
-  "version": "programs/2026-10-18",
+  "version": "programs/2026-12-14",
   "organization": "Pick-Your-AI",
   "observedOn": "2026-10-18",
   "sourceUrl": "https://github.com/Pick-Your-AI/leaderboard-pick-your-ai/blob/699550ee6030f2c53ac174d779319cde264f5f1f/planning/organization-inventory-2026-10-18.json",
@@ -11,7 +11,7 @@
     },
     {
       "id": "1422238606",
-      "name": "pickyour.ai"
+      "name": "pick-your-ai-website"
     },
     {
       "id": "1422897313",
@@ -20,6 +20,10 @@
     {
       "id": "1422897390",
       "name": "pick-your-ai-apple"
+    },
+    {
+      "id": "1437739257",
+      "name": "pick-your-ai-market-research"
     }
   ],
   "programs": [
@@ -47,6 +51,7 @@
       "projectId": "PVT_kwDOFHg4Xc4BnViW",
       "projectNumber": 2,
       "repositoryIds": [
+        "1437739257",
         "1421934086"
       ],
       "fieldNames": [

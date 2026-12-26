@@ -18,8 +18,10 @@ The JSON also pins that inventory's GitHub commit. The observation is a date;
 the separately recorded issue/PR collection clock is not a Project metadata
 collection timestamp.
 
-The four repository links describe the reviewed program boundaries. Research
-and Market share the research repository. These links do not place every
+The five repository links describe the reviewed program boundaries: Market (`#2`)
+links `pick-your-ai-market-research` (`1437739257`) and `pick-your-ai-research`
+(`1421934086`), and Website (`#3`) links `pick-your-ai-website` (`1422238606`).
+These links do not place every
 repository event into a Project, prove historical membership or approve a
 public materialization. No collector source configuration or existing Project
 field schema is written by this directory. Recorded Status and custom field names remain each
