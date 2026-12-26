@@ -27,14 +27,11 @@
   },
   "missing": [],
   "outputs": {
-   "README.md": {
-    "sha256": "e2178116230c964bdb7cadd2403e599df74146c8fc00cc7141f53279d085ac89"
-   },
    "docs/images/banner.png": {
-    "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f"
+    "sha256": "a705e4a7f6779d38b49e0acc449c94e5cb7f45785a8760f45350104fcbab7419"
    },
    "docs/images/card.svg": {
-    "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee"
+    "sha256": "dd7aeddb699dd18d7bc85a6c5bce0a8d8405987efb969bc01aa75a7fb9e1ac3c"
    }
   },
   "pending_jobs": false,
@@ -67,7 +64,7 @@
  },
  "outputs": {
   "banner.png": {
-   "bytes": 97565,
+   "bytes": 112000,
    "chips": [
     {
      "box": [
@@ -84,16 +81,16 @@
      "box": [
       643.4,
       239.4,
-      118.7,
+      137.3,
       38
      ],
      "kind": "attr",
      "source": "override",
-     "text": "Node 24+"
+     "text": "Node 24 LTS"
     },
     {
      "box": [
-      774.1,
+      792.7,
       239.4,
       129.8,
       38
@@ -104,7 +101,7 @@
     },
     {
      "box": [
-      916.0,
+      934.5,
       239.4,
       63.6,
       38
@@ -122,13 +119,13 @@
    ],
    "repository_id": 1422874501,
    "scale": 2,
-   "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f"
+   "sha256": "a705e4a7f6779d38b49e0acc449c94e5cb7f45785a8760f45350104fcbab7419"
   },
   "card.svg": {
-   "bytes": 25821,
+   "bytes": 28167,
    "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
    "repository_id": 1422874501,
-   "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee"
+   "sha256": "dd7aeddb699dd18d7bc85a6c5bce0a8d8405987efb969bc01aa75a7fb9e1ac3c"
   }
  },
  "provenance": {
@@ -143,7 +140,6 @@
   "skill_version": "1.0.0",
   "standard": "ct-std-v1",
   "surfaces": [
-   "README.md",
    "docs/images/banner.png",
    "docs/images/card.svg"
   ],
@@ -154,5 +150,31 @@
  },
  "schema": 1,
  "skill_version": "1.0.0",
- "standard": "ct-std-v1"
+ "standard": "ct-std-v1",
+ "local_render": {
+  "source_commit": "2e549c6360b77fb7357236b12678aa550f9497f4",
+  "source_outputs": {
+   "docs/images/banner.png": {
+    "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f"
+   },
+   "docs/images/card.svg": {
+    "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee"
+   }
+  },
+  "override": {
+   "path": ".github/showcase.yml",
+   "sha256": "03ee9961988266ba1c0227188d4ef13b4a22812b2d38de24e2dfbf923d42fbd6"
+  },
+  "font": {
+   "path": "apps/web/src/styles/brand/space-grotesk-var.woff2",
+   "sha256": "0640890476fc1198ab4de571fb658de443c4d85b66466ec09534a8737ab1ce9d",
+   "weight": 600
+  },
+  "tools": {
+   "fontTools": "4.69.1",
+   "Pillow": "13.0.0"
+  },
+  "method": "Re-rendered the banner attribute pills and the card Node label from the checked-in font and showcase chips, retaining the source layout and icon.",
+  "source_fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718"
+ }
 }

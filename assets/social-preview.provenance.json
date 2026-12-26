@@ -1,0 +1,30 @@
+{
+  "path": "assets/social-preview.png",
+  "sha256": "62852561c4dd24655863a4c1a7380774f03091b6127a56f70bff786c24ec8ff2",
+  "dimensions": [
+    1280,
+    640
+  ],
+  "generator": {
+    "name": "github-showcase-skill",
+    "version": "1.0.0",
+    "standard": "ct-std-v1",
+    "source_commit": "2e549c6360b77fb7357236b12678aa550f9497f4"
+  },
+  "inputs": {
+    "repository": "Pick-Your-AI/pick-your-ai-leaderboard",
+    "title": "Pick Your AI Contributor Leaderboard",
+    "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
+    "type": "infrastructure",
+    "icon": {
+      "path": "assets/icon.png",
+      "sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414"
+    },
+    "brand_kit": "Pick Your AI v1.0.1 single-amber",
+    "config_sha256": "300b5450ece5975a6c6b35a7550fd3e8921fad5cd5d31a727fdd69af2f4db4e1",
+    "showcase_override": {
+      "path": ".github/showcase.yml",
+      "sha256": "141e8ac29a0111a993d9343dfedbde34dc7f99022b96e2914d57fb603d276163"
+    }
+  }
+}

@@ -1,28 +1,19 @@
-<!-- showcase:banner:start -->
 <p align="center">
   <img src="docs/images/banner.png" alt="pick-your-ai-leaderboard by Pick Your AI" width="100%">
 </p>
-<!-- showcase:banner:end -->
 
-<!-- showcase:nav:start -->
 **Pick Your AI** · [All repositories](https://github.com/Pick-Your-AI) · [Docs](docs/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
-<!-- showcase:nav:end -->
 
 <div align="center">
 
 # Pick Your AI Contributor Leaderboard
 
-<!-- showcase:badges:start -->
-![Node 24+](https://img.shields.io/badge/node-24%2B-115E59?logo=nodedotjs&logoColor=white)
+![Node 24 LTS](https://img.shields.io/badge/node-24%20LTS-115E59?logo=nodedotjs&logoColor=white)
 ![Type Infrastructure](https://img.shields.io/badge/type-Infrastructure-0F766E)
 ![License MIT](https://img.shields.io/badge/license-MIT-115E59)
 [![CI](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/actions/workflows/browser-ci.yml/badge.svg)](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/actions/workflows/browser-ci.yml)
-<!-- showcase:badges:end -->
 
-<!-- showcase:tagline:start -->
-<!-- showcase:tagline:generated sha256=e0fea2c74e36c9cf3799f4906f533ab5ba6ec15994821f49da1d69031ad69146 -->
 **Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.**
-<!-- showcase:tagline:end -->
 
 </div>
 
@@ -48,14 +39,14 @@ The proposed product name is **Pick Your AI Credits**, with the tagline **Contri
 | Path | Responsibility |
 | --- | --- |
 | `apps/web` | React 19 + Vite static UI for public boards, contributor directory, evidence drawer, live wall, and protected controls |
-| `apps/service` | Fastify anonymous read API, public projection endpoints, webhook receiver, and SSE snapshot revision notices |
+| `apps/service` | Fastify anonymous read API, public projection endpoints, and SSE snapshot revision notices |
 | `apps/worker` | Bounded worker entrypoint requiring an explicitly supplied protected host module |
 | `apps/pipeline` | Integrated source-to-metric and publication runtime adapters backed by PostgreSQL |
 | `apps/controls` | Protected contributor-control routes, authorization boundaries, identity corrections, and policy previews |
 | `packages/contracts` | Versioned leaderboard schemas (`zod`) and shared TypeScript client types |
 | `packages/github` | Permission-aware GitHub source adapters, normalizers, and bounded pagination |
 | `packages/metrics` | Pure metric definitions (`v1` registry), counting, deduplication, and eligibility evaluation |
-| `packages/ingestion` | Durable PostgreSQL inbox/outbox ingestion, replay, and internal snapshot primitives |
+| `packages/ingestion` | [Separate webhook receiver](packages/ingestion/README.md#http-and-worker-runtime), durable PostgreSQL inbox/outbox, replay, and internal snapshots |
 | `infra/` | Database migrations (`infra/db`), observability monitor, encrypted PostgreSQL recovery drills, and retention |
 | `planning/` | Structured JSON delivery baseline (`project-backlog.json`, `metrics-and-ingestion.json`, UI and audit manifests) |
 | `docs/` | Generated delivery/metric specs plus runtime, ingestion, pipeline, deployment, and recovery guides |
@@ -101,19 +92,21 @@ npm test
 
 ### Run local PostgreSQL and dev servers
 
+Wait for PostgreSQL to accept TCP connections before applying migrations.
+
 ```bash
 cp .env.example .env
-docker compose up -d db
-npm run db:migrate
+docker compose up --wait db && npm run db:migrate
 ```
 
-Then start services in separate terminals (the worker requires an explicit protected host module before collecting):
+Then start the service and web app in separate terminals.
 
 ```bash
 npm run dev:service   # binds to 127.0.0.1:3001
 npm run dev:web       # binds to 127.0.0.1:5173
-npm run dev:worker    # bounded worker entrypoint
 ```
+
+For collection with an approved host module, follow the [worker entrypoint guide](docs/worker-entrypoint.md).
 
 ## Usage
 
@@ -129,7 +122,7 @@ npm run dev:worker    # bounded worker entrypoint
 | `npm run test:wall-soak` | Build and run live-wall soak assertions and Playwright soak checks |
 | `npm run db:migrate` / `db:rollback` | Apply or roll back PostgreSQL schema migrations in `infra/db/` |
 | `npm run db:seed:synthetic` | Seed explicitly synthetic fixtures into a local database (`ALLOW_SYNTHETIC_FIXTURES=1`) |
-| `npm run db:validate` | Validate local database schema state |
+| `npm run db:validate` | Apply migrations, roll back the last one, and reapply it. Point `DATABASE_URL` at a clean disposable local database. |
 
 ### Documentation map
 
@@ -188,7 +181,7 @@ When editing `README.md` or any other generated baseline document, update the st
 | Workflow | Checks |
 | --- | --- |
 | `validate-plan.yml` | Planning baseline integrity, Python unit tests, and `scripts/render_docs.py --check` |
-| `runtime-ci.yml` | Workspace build, Prettier formatting, TypeScript typecheck, and Node.js unit/integration tests |
+| `runtime-ci.yml` | Workspace build, Prettier formatting, TypeScript typecheck, Node.js unit/integration tests, and PostgreSQL migration validation |
 | `validate-ingestion.yml` | PostgreSQL ingestion transaction and concurrency checks |
 | `browser-ci.yml` | Playwright browser smoke and axe-core accessibility checks |
 | `recovery-ci.yml` | Isolated encrypted PostgreSQL 17 backup/restore drill |

@@ -28,7 +28,14 @@ The [architecture baseline](ARCHITECTURE.md) also records planned boundaries suc
 
 ## Local startup
 
-Copy `.env.example` to `.env` and start PostgreSQL with `docker compose up -d db`. Apply migrations with `npm run db:migrate`. In separate terminals run `npm run dev:service`, `npm run dev:web`, and `npm run dev:worker`. The service binds to `127.0.0.1:3001`, the web development server uses `127.0.0.1:5173`, and the worker requires an explicit protected host module before it can collect. See [the worker entrypoint](worker-entrypoint.md) for bounded invocation and shutdown behavior.
+Start PostgreSQL and wait for it to accept TCP connections before applying migrations.
+
+```bash
+cp .env.example .env
+docker compose up --wait db && npm run db:migrate
+```
+
+In separate terminals run `npm run dev:service` and `npm run dev:web`. The service binds to `127.0.0.1:3001`, and the web development server uses `127.0.0.1:5173`. For collection with an approved host module, follow the [worker entrypoint guide](worker-entrypoint.md).
 
 The browser defaults to the [public API UI](remote-ui.md), using `VITE_PUBLIC_API_BASE` or same-origin `/api/v1`. The development server proxies that default path to the local service. The [read API](read-api.md) returns unavailable data and health when no approved public snapshot source is supplied; merely starting the database and development servers does not publish rankings. Select `?ui=prototype` to view the explicitly fictional boards and evidence, or `?ui=api` to return to API mode. The browser remembers an explicit mode choice. API failures never switch to synthetic data.
 
@@ -46,7 +53,7 @@ Fixtures live under `tests/fixtures/` and are fictional, explicitly marked, cros
 ALLOW_SYNTHETIC_FIXTURES=1 npm run db:seed:synthetic
 ```
 
-Migrations use paired `.up.sql` and `.down.sql` files. The runner stores checksums and refuses to silently accept edits to an applied migration. `npm run db:validate` applies migrations, rolls back the last one, then applies it again; run it only on a disposable local/test database with a name ending in `_dev` or `_test`. To manually roll back one migration, set `ALLOW_LOCAL_DB_ROLLBACK=1` before `npm run db:rollback`.
+Migrations use paired `.up.sql` and `.down.sql` files. The runner stores checksums and refuses to silently accept edits to an applied migration. `npm run db:validate` applies migrations, rolls back the last one, and reapplies it. Set `DATABASE_URL` to a clean disposable local database with a name ending in `_dev` or `_test`. The command leaves the migrations applied. To manually roll back one migration, set `ALLOW_LOCAL_DB_ROLLBACK=1` before `npm run db:rollback`.
 
 Synthetic rows are marked in the database. The fixture seeding command does not collect real source data and is not wired to the worker's source collection.
 
