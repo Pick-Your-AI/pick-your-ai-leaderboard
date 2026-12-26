@@ -1,4 +1,5 @@
 """Verify generated documentation and its runtime instructions."""
+from datetime import datetime
 import hashlib
 import json
 import pathlib
@@ -102,6 +103,12 @@ def sha256_file(path):
     return hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
 
 
+def showcase_fingerprint(config_sha256, inputs, skill_version):
+    payload = {"config_sha256": config_sha256, "inputs": inputs, "skill_version": skill_version}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 class ShowcaseTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -123,11 +130,6 @@ class ShowcaseTests(unittest.TestCase):
             ["Project 6", label, "TypeScript", "MIT"],
             [chip["text"] for chip in self.stamp["outputs"]["banner.png"]["chips"]],
         )
-        for filename in ("banner.png", "card.svg"):
-            path = f"docs/images/{filename}"
-            checksum = sha256_file(path)
-            self.assertEqual(checksum, self.stamp["outputs"][filename]["sha256"])
-            self.assertEqual(checksum, self.stamp["evidence"]["outputs"][path]["sha256"])
 
     def test_readme_has_one_generator(self):
         self.assertRegex(self.config, r"(?m)^readme:\n  managed: false$")
@@ -136,36 +138,78 @@ class ShowcaseTests(unittest.TestCase):
         self.assertNotIn("README.md", self.stamp["provenance"]["surfaces"])
         self.assertNotIn("README.md", self.stamp["evidence"]["outputs"])
 
+    def test_showcase_provenance_matches_published_format(self):
+        stamp = self.stamp
+        provenance = stamp["provenance"]
+        # Required and allowed fields from github-showcase-skill's provenance.schema.json.
+        self.assertEqual(set(provenance), {
+            "fingerprint", "first_run_at", "last_changed_at", "last_run_at", "publisher",
+            "run_count", "skill", "skill_url", "skill_version", "standard", "surfaces", "target",
+        })
+        self.assertEqual(provenance["skill"], "github-showcase-skill")
+        self.assertEqual(provenance["skill_url"], "https://github.com/CompleteTech-Skills/github-showcase-skill")
+        self.assertEqual(provenance["publisher"], "CompleteTech LLC")
+        self.assertEqual(provenance["skill_version"], stamp["skill_version"])
+        self.assertEqual(provenance["standard"], stamp["standard"])
+        self.assertEqual(provenance["target"], {
+            "kind": "repo", "id": f"{stamp['inputs']['owner']}/{stamp['inputs']['repo']}",
+        })
+        self.assertIs(type(provenance["run_count"]), int)
+        self.assertGreaterEqual(provenance["run_count"], 1)
+        times = [
+            datetime.strptime(provenance[key], "%Y-%m-%dT%H:%M:%SZ")
+            for key in ("first_run_at", "last_changed_at", "last_run_at")
+        ]
+        self.assertEqual(times, sorted(times))
+
     def test_showcase_stamp_fingerprints_current_render_inputs(self):
         stamp = self.stamp
-        local_render = stamp["local_render"]
         evidence = stamp["evidence"]
         current_inputs = stamp["inputs"]
         self.assertEqual(sha256_file(".github/showcase.yml"), current_inputs["override_sha256"])
+        self.assertEqual(sha256_file("assets/icon.png"), current_inputs["icon_sha256"])
         self.assertEqual(current_inputs, evidence["inputs"])
         self.assertEqual(stamp["config_sha256"], evidence["config_sha256"])
-        self.assertEqual(current_inputs["override_sha256"], local_render["override"]["sha256"])
+        self.assertEqual([], evidence["missing"])
+        self.assertFalse(evidence["pending_jobs"])
+
+        fingerprint = showcase_fingerprint(stamp["config_sha256"], current_inputs, stamp["skill_version"])
+        self.assertEqual(fingerprint, stamp["fingerprint"])
+        self.assertEqual(fingerprint, stamp["provenance"]["fingerprint"])
+        filenames = ("banner.png", "card.svg")
+        surfaces = [f"docs/images/{filename}" for filename in filenames]
+        self.assertCountEqual(surfaces, stamp["provenance"]["surfaces"])
+        self.assertCountEqual(surfaces, evidence["outputs"])
+        self.assertCountEqual(filenames, stamp["outputs"])
+        for filename in filenames:
+            with self.subTest(output=filename):
+                path = f"docs/images/{filename}"
+                output = stamp["outputs"][filename]
+                checksum = sha256_file(path)
+                self.assertEqual(checksum, output["sha256"])
+                self.assertEqual(checksum, evidence["outputs"][path]["sha256"])
+                self.assertEqual(fingerprint, output["fingerprint"])
+                self.assertEqual((ROOT / path).stat().st_size, output["bytes"])
+
+    def test_showcase_local_render_preserves_source_record(self):
+        stamp = self.stamp
+        local_render = stamp["local_render"]
+        self.assertEqual(stamp["inputs"]["override_sha256"], local_render["override"]["sha256"])
         for name in ("override", "font"):
             file = local_render[name]
             self.assertEqual(sha256_file(file["path"]), file["sha256"])
 
-        # The local render's fingerprint covers its source, tool and font records too.
-        payload = {key: stamp[key] for key in ("config_sha256", "inputs", "local_render")}
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        fingerprint = hashlib.sha256(encoded).hexdigest()
-        self.assertEqual(fingerprint, stamp["fingerprint"])
-        self.assertEqual(fingerprint, stamp["provenance"]["fingerprint"])
-        self.assertEqual("local_render", stamp["provenance"]["renderer"])
-        for filename in ("banner.png", "card.svg"):
-            self.assertEqual(fingerprint, stamp["outputs"][filename]["fingerprint"])
-            self.assertEqual((ROOT / "docs/images" / filename).stat().st_size, stamp["outputs"][filename]["bytes"])
-
+        source_fingerprint = showcase_fingerprint(
+            local_render["source_config_sha256"], local_render["source_inputs"],
+            local_render["source_run"]["skill_version"],
+        )
+        self.assertEqual(source_fingerprint, local_render["source_fingerprint"])
+        self.assertNotEqual(stamp["fingerprint"], source_fingerprint)
         source = json.loads((ROOT / "assets/social-preview.provenance.json").read_text(encoding="utf-8"))
         self.assertEqual(source["generator"]["source_commit"], local_render["source_commit"])
         self.assertEqual(source["inputs"]["config_sha256"], local_render["source_config_sha256"])
         self.assertEqual(source["inputs"]["showcase_override"]["sha256"], local_render["source_inputs"]["override_sha256"])
-        self.assertNotEqual(current_inputs["override_sha256"], local_render["source_inputs"]["override_sha256"])
-        self.assertNotEqual(fingerprint, local_render["source_fingerprint"])
+        self.assertNotEqual(stamp["inputs"]["override_sha256"], local_render["source_inputs"]["override_sha256"])
 
     def test_social_preview_provenance_matches_checked_in_png(self):
         path = "assets/social-preview.png"

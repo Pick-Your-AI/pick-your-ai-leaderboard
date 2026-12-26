@@ -38,7 +38,7 @@
   "scope": "recorded-outputs",
   "version": 1
  },
- "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
+ "fingerprint": "f852f174a9738632c0e5bac1b3dd5e13dd9c5988b0b2d9c34a54f48db2ea9740",
  "inputs": {
   "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
   "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
@@ -111,7 +111,7 @@
      "text": "MIT"
     }
    ],
-   "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
+   "fingerprint": "f852f174a9738632c0e5bac1b3dd5e13dd9c5988b0b2d9c34a54f48db2ea9740",
    "icon_source": "override",
    "px": [
     2560,
@@ -123,15 +123,21 @@
   },
   "card.svg": {
    "bytes": 28167,
-   "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
+   "fingerprint": "f852f174a9738632c0e5bac1b3dd5e13dd9c5988b0b2d9c34a54f48db2ea9740",
    "repository_id": 1422874501,
    "sha256": "dd7aeddb699dd18d7bc85a6c5bce0a8d8405987efb969bc01aa75a7fb9e1ac3c"
   }
  },
  "provenance": {
-  "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
-  "fingerprint_method": "SHA-256 of UTF-8 JSON containing config_sha256, inputs and local_render, with sorted keys and compact separators.",
-  "renderer": "local_render",
+  "fingerprint": "f852f174a9738632c0e5bac1b3dd5e13dd9c5988b0b2d9c34a54f48db2ea9740",
+  "first_run_at": "2026-12-18T02:05:42Z",
+  "last_changed_at": "2026-12-26T18:37:33Z",
+  "last_run_at": "2026-12-26T18:37:33Z",
+  "publisher": "CompleteTech LLC",
+  "run_count": 3,
+  "skill": "github-showcase-skill",
+  "skill_url": "https://github.com/CompleteTech-Skills/github-showcase-skill",
+  "skill_version": "1.0.0",
   "standard": "ct-std-v1",
   "surfaces": [
    "docs/images/banner.png",
@@ -203,6 +209,7 @@
   "tools": {
    "Pillow": "13.0.0",
    "fontTools": "4.69.1"
-  }
+  },
+  "stamp_refresh": "Refreshed the showcase stamp offline using saved repository metadata, the checked-in override and verified artwork digests. The original showcase tool runs are recorded in source_run."
  }
 }
