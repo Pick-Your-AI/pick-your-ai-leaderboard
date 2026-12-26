@@ -415,7 +415,7 @@ export const metricUiMetadataSchema = z
     public_enabled: z.literal(false),
     note: nonEmpty,
     departments: z.array(z.object({ id, label: nonEmpty, order: z.number().int().nonnegative() }).strict()).min(1),
-    metrics: z.array(metricUiEntrySchema).length(98),
+    metrics: z.array(metricUiEntrySchema).length(100),
   })
   .strict();
 
@@ -513,7 +513,7 @@ export const metricRegistrySchema = z
     contract_version: z.literal("leaderboard-metrics/v1"),
     policy_version: id,
     source_plan: id,
-    metrics: z.array(metricDefinitionSchema).length(98),
+    metrics: z.array(metricDefinitionSchema).length(100),
     // Retain read compatibility with the earlier unresolved candidate. It has
     // no selectable capability, and consumers must explicitly handle it.
     ui_metadata: z.union([

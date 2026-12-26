@@ -191,6 +191,8 @@ hourly bucket is not a replacement for every category's grouping rule.
 | `items_triaged` | 129 identified native type additions; 884 label targets remain unknown | Use the exact raw-state hourly unit. No qualified credit from batching, persistence or current metadata. |
 | `labels_applied` | 884 name/color-only historical label applications | Stable event target identity is missing; current label names/IDs cannot repair historical identity by inference. |
 | `labels_corrected` | No accepted correction supplied | An apply/remove pair does not prove correctness; require independent correction evidence and deduplicate the reviewed unit. |
+| `open_items_area_coverage` | No repository snapshot coverage series supplied | Repository-only descriptive snapshot metric; never contributor credit or ranking, and excludes private repositories and confidence scores. |
+| `open_items_needing_triage` | No repository needs-triage snapshot supplied | Repository-only newcomer discovery list; never contributor credit or ranking, and excludes private repositories and confidence scores. |
 | `assignments_coordinated` | No assignment transition in this corpus | Require the transition's assignee identity and actual actor/time; current assignees are not historical coordinators. |
 | `milestones_curated` | No milestone transition in this corpus | Require the event's own milestone identity; distinguish membership from milestone definition changes. |
 | `title_scope_edits` | No before/after edit in this corpus | Raw evidenced edits and accepted item-day clarification groups remain distinct; deleted edits stay unknown. |

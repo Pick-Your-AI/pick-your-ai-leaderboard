@@ -4,7 +4,7 @@
 
 Make everyone's work visible through public, evidence-backed contributor portfolios and independent leaderboards across the [Pick-Your-AI organization](https://github.com/Pick-Your-AI).
 
-This repository contains the complete delivery baseline: **20 epics, 112 work packages, 474 checklist tasks, 227 delivery dependencies and 98 metric definitions**, plus local runtime scaffolding, versioned contracts and ingestion primitives. The public live service remains planned work. Merged code and passing synthetic tests do not establish production source coverage or release acceptance.
+This repository contains the complete delivery baseline: **20 epics, 112 work packages, 477 checklist tasks, 227 delivery dependencies and 100 metric definitions**, plus local runtime scaffolding, versioned contracts and ingestion primitives. The public live service remains planned work. Merged code and passing synthetic tests do not establish production source coverage or release acceptance.
 
 - [Delivery Project](https://github.com/orgs/Pick-Your-AI/projects/6) · [Program issue](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/1)
 - [Product scope](docs/PRODUCT.md) · [Delivery plan and complete task list](docs/DELIVERY_PLAN.md)

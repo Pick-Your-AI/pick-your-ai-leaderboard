@@ -41,7 +41,7 @@ export const participationHistoryBasisSchema = z
     origin: time,
     cutoff: time,
     sourceInventory: z.array(pair).min(1).max(500),
-    policies: z.array(policy).min(1).max(98),
+    policies: z.array(policy).min(1).max(100),
   })
   .strict()
   .superRefine((value, ctx) => {

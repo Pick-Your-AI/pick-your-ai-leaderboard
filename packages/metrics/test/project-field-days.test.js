@@ -129,7 +129,7 @@ test("Project field day policy pins observed source time and retains unavailable
     public_enabled: false,
   });
   validateMetricPolicy(policy());
-  assert.equal(metricRegistryV1.metrics.length, 98);
+  assert.equal(metricRegistryV1.metrics.length, 100);
   assert.equal(getMetricUi(metricId).maturity, "definition_only");
   assert.equal(getMetricUi(metricId).default_combination, null);
   assert.deepEqual(getMetricUi(metricId).supported_combinations, []);

@@ -40,7 +40,7 @@ export function normalizeConfiguration(value) {
       Array.isArray(value.projects) &&
       value.projects.length <= 100 &&
       Array.isArray(value.metrics) &&
-      value.metrics.length <= 98,
+      value.metrics.length <= 100,
   );
   const repositories = unique(
     value.repositories.map((repo) => {

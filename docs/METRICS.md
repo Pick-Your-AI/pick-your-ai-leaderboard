@@ -6,7 +6,7 @@
 
 The [metric and recognition policy decision](metric-recognition-policy.md) records default evidence lenses, ranking, eligibility, corrections and versions. Its [98-definition review](metric-definition-review.md) retains each source restriction; neither document enables a metric or supplies a live-source receipt.
 
-The catalog defines 98 possible measures across 10 families. A defined measure is not automatically available or safe to rank. Enable each measure only after its source, identity, eligibility, privacy and acceptance gates pass. Unsupported and incomplete data are explicit states; they must not be displayed as zero contribution.
+The catalog defines 100 possible measures across 10 families. A defined measure is not automatically available or safe to rank. Enable each measure only after its source, identity, eligibility, privacy and acceptance gates pass. Unsupported and incomplete data are explicit states; they must not be displayed as zero contribution.
 
 | Family | Definitions |
 | --- | --- |
@@ -19,7 +19,7 @@ The catalog defines 98 possible measures across 10 families. A defined measure i
 | operations | 5 |
 | research | 12 |
 | review | 9 |
-| triage | 23 |
+| triage | 25 |
 
 ## Release eligibility
 
@@ -6094,6 +6094,126 @@ Every definition below retains its numerator, denominator, event clock, source c
 
 - LB-11.04
 - LB-15.05
+
+### `open_items_area_coverage` — Open items with area label
+
+**Family:** triage
+
+**Attribution:** repository snapshot (non-actor; labeler breakdown by service-account classification: people, pya-triage-jev[bot], other automation; a user-account actor is not evidence of manual work)
+
+**Source:** public repository open issues/PRs snapshot + LabeledEvent timeline
+
+**Counting rule:** count and share of open public issues and pull requests carrying at least one area:* label at snapshot time; labelerBreakdown counts area:* LabeledEvent entries by actor kind (not unique covered items, so counts can exceed coveredItems when multiple area:* events occur on one item, and covered items with no recorded area:* label events add nothing); repository coverage metric only, never contributor credit or ranking
+
+**Event clock:** snapshot_at
+
+**Coverage class:** snapshot
+
+**Display:** context
+
+#### Shared rules
+
+- identity
+- privacy
+- coverage
+- corrections
+- time_windows
+- deduplication
+- eligibility
+
+#### Definition
+
+**Unit:** share and count of open public items with an area:* label
+
+**Aggregation:** repository_snapshot_coverage_never_ranked
+
+**Numerator:** open public issues and pull requests carrying at least one area:* label at snapshot_at, with an actor-kind breakdown (people, pya-triage-jev[bot], other automation, unknown) counting area:* LabeledEvent entries rather than unique covered items (counts can exceed coveredItems when multiple area:* events occur on one item, and covered items without recorded area:* label events add nothing)
+
+##### Denominator
+
+**Kind:** open_public_items
+
+**Definition:** All open public issues and pull requests in the same repository at snapshot_at; private repositories and model confidence scores are excluded.
+
+**Denominator filter rule:** Apply identical public-repository visibility and snapshot_at scope to numerator and denominator; report explicit null share when denominator is zero.
+
+**Display policy:** context
+
+**Release eligibility:** descriptive-only
+
+**Source coverage class:** snapshot
+
+**Event clock:** snapshot_at
+
+**Subjective qualification:** Repository triage coverage only; never contributor credit, never feeds any ranking, and excludes model confidence scores
+
+**Launch gate:** All common gates, public-only visibility, non-ranking audit, and real-data reconciliation against direct GitHub counts must pass.
+
+#### Backlog work packages
+
+- LB-06.05
+- LB-08.02
+- LB-14.04
+
+### `open_items_needing_triage` — Open items needing triage
+
+**Family:** triage
+
+**Attribution:** repository snapshot (non-actor; links to public source issues and existing owners)
+
+**Source:** public repository open issues/PRs snapshot
+
+**Counting rule:** open public issues and pull requests lacking any area:* label at snapshot time; newcomer discovery list only, never contributor credit or ranking, excluding private repositories and confidence scores
+
+**Event clock:** snapshot_at
+
+**Coverage class:** snapshot
+
+**Display:** context
+
+#### Shared rules
+
+- identity
+- privacy
+- coverage
+- corrections
+- time_windows
+- deduplication
+- eligibility
+
+#### Definition
+
+**Unit:** open public items lacking an area:* label
+
+**Aggregation:** repository_snapshot_list_never_ranked
+
+**Numerator:** open public issues and pull requests without an area:* label at snapshot_at, linked to source URLs and existing repository owners
+
+##### Denominator
+
+**Kind:** not_applicable
+
+**Definition:** Repository snapshot list and count; show total open public items and source-coverage caveats separately.
+
+**Denominator filter rule:** Apply identical public-repository visibility and snapshot_at scope; exclude private repositories and model confidence scores.
+
+**Display policy:** context
+
+**Release eligibility:** descriptive-only
+
+**Source coverage class:** snapshot
+
+**Event clock:** snapshot_at
+
+**Subjective qualification:** Newcomer triage discovery only; never contributor credit, never ranked, and excludes model confidence scores
+
+**Launch gate:** All common gates, public-only visibility, non-ranking audit, and real-data reconciliation against direct GitHub counts must pass.
+
+#### Backlog work packages
+
+- LB-08.02
+- LB-11.04
+- LB-14.04
 
 ## Primary API and policy sources
 

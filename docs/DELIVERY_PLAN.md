@@ -4,7 +4,7 @@
 
 [Project](https://github.com/orgs/Pick-Your-AI/projects/6) · [Program](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/1) · [Structured baseline](../planning/project-backlog.json)
 
-The baseline contains one program, 20 epics and 112 independently reviewable work packages (133 issues), with 474 checklist tasks and 227 native blocked-by relationships. Checklist tasks are not duplicated as issues. A separate issue is appropriate only when a task needs an independent owner or review boundary.
+The baseline contains one program, 20 epics and 112 independently reviewable work packages (133 issues), with 477 checklist tasks and 227 native blocked-by relationships. Checklist tasks are not duplicated as issues. A separate issue is appropriate only when a task needs an independent owner or review boundary.
 
 GitHub carries live status, Assignees, native hierarchy and dependencies. The versioned baseline defines deliverables and acceptance. Update the baseline and generated documentation when scope changes, and reconcile its stable IDs with the existing GitHub issues. Do not overwrite live ownership or reset progress from this initial plan.
 
@@ -1067,6 +1067,7 @@ P1 · Public-data alpha · Needs input · Acceptance gate: Evidence review.
 - [ ] `LB-08.02.T4` Suppress undone oscillation from qualified curation views
 - [ ] `LB-08.02.T5` Implement label-definition maintenance separately from label applications; preserve label identity across rename and group setup campaigns
 - [ ] `LB-08.02.T6` Implement milestone-definition maintenance separately from issue milestone membership, including actor/time coverage limits
+- [ ] `LB-08.02.T7` Collect public repository area:* label snapshots and LabeledEvent actor-kind attribution (people, pya-triage-jev[bot], other automation) via read-only GitHub App
 
 **Acceptance**
 
@@ -1507,6 +1508,7 @@ P1 · Public-data alpha · Needs input · Acceptance gate: Automated validation.
 - [ ] `LB-11.04.T2` Show first-time contributions and active weeks using explicit denominators
 - [ ] `LB-11.04.T3` Require sufficient sample sizes for ratios and show sample counts
 - [ ] `LB-11.04.T4` Keep optional normalized views separate from raw-count boards
+- [ ] `LB-11.04.T5` Expose a public newcomer needs-triage list linking to open unlabeled source items and owners without confidence scores or rankings
 
 **Acceptance**
 
@@ -1887,6 +1889,7 @@ P1 · Public beta · Needs input · Acceptance gate: Accessible user journey.
 - [ ] `LB-14.04.T2` Show per-repo scope and cross-project overlap notes
 - [ ] `LB-14.04.T3` Include current-versus-historical classification labels
 - [ ] `LB-14.04.T4` Support future repository onboarding through configuration
+- [ ] `LB-14.04.T5` Render per-repository area-label coverage panel, trend, labeler breakdown and caveats (accessible light/dark, never colour-only, never ranked)
 
 **Acceptance**
 

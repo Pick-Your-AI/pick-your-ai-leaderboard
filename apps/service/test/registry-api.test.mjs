@@ -21,7 +21,7 @@ test("catalog serves all versioned metadata without implying or reading snapshot
     const response = await app.inject({ method: "GET", url: "/api/v1/metrics" });
     assert.equal(response.statusCode, 200);
     const value = metricRegistrySchema.parse(response.json());
-    assert.equal(value.metrics.length, 98);
+    assert.equal(value.metrics.length, 100);
     assert.equal(value.ui_metadata.version, "leaderboard-ui/v1");
     assert.equal(value.ui_metadata.public_enabled, false);
     assert.deepEqual(value.ui_metadata.metrics.find((entry) => entry.metric_id === "pr_merged").synonyms, [

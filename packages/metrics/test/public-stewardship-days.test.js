@@ -191,9 +191,9 @@ test("public stewardship baseline: existing raw transitions retain action, actor
   }
 });
 
-test("public stewardship baseline: the 98-definition registry leaves this descriptive view unadvertised", () => {
+test("public stewardship baseline: the 100-definition registry leaves this descriptive view unadvertised", () => {
   metricRegistrySchema.parse(metricRegistryV1);
-  assert.equal(metricRegistryV1.metrics.length, 98);
+  assert.equal(metricRegistryV1.metrics.length, 100);
   assert.equal(getMetricDefinition(metricId).definition.release_eligibility, "descriptive-only");
   const ui = getMetricUi(metricId);
   assert.equal(ui.maturity, "definition_only");
