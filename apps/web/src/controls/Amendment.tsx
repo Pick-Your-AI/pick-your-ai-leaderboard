@@ -7,11 +7,13 @@ export function Amendment({
   receipt,
   categories,
   terms,
+  tutorialTerms = null,
   run,
 }: {
   receipt: Receipt;
   categories: string[];
   terms: EvidenceTerms | null;
+  tutorialTerms?: EvidenceTerms | null;
   run: (path: string, input: unknown) => Promise<boolean>;
 }) {
   const { errors, showErrors } = useControlFormErrors();
@@ -32,19 +34,18 @@ export function Amendment({
           event.preventDefault();
           const form = event.currentTarget;
           const data = new FormData(form);
-          const evidence = evidenceSubmissionInput(data, terms, receipt.owner, categories);
+          const reason = String(data.get("reason") ?? "");
+          const envelope = { version: receipt.version, reason };
+          const evidence = evidenceSubmissionInput(data, terms, receipt.owner, categories, tutorialTerms, envelope);
           showErrors(form, evidence.ok ? {} : evidence.errors);
           if (!evidence.ok || !form.reportValidity()) return;
-          await run(`/controls/requests/${receipt.id}/amend`, {
-            version: receipt.version,
-            reason: data.get("reason"),
-            ...evidence.value,
-          });
+          await run(`/controls/requests/${receipt.id}/amend`, { ...envelope, ...evidence.value });
         }}
       >
         <EvidenceIntakeFields
           actorId={receipt.owner}
           terms={terms}
+          tutorialTerms={tutorialTerms}
           categories={categories}
           receipt={receipt}
           errors={errors}
