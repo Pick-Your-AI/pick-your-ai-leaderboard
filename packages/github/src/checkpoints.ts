@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, realpathSync } from "node:fs";
+import { constants, lstatSync, realpathSync } from "node:fs";
 import { link, lstat, mkdir, open, realpath, rename, rm, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -111,6 +111,9 @@ function canonicalLocation(path: string): string {
       return resolve(realpathSync(ancestor), relative(ancestor, path));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" || ancestor === dirname(ancestor)) throw error;
+      // A dangling symlink occupies this entry even when realpath reports ENOENT.
+      if (lstatSync(ancestor, { throwIfNoEntry: false })?.isSymbolicLink())
+        throw new Error("Unsafe checkpoint directory");
     }
   }
 }

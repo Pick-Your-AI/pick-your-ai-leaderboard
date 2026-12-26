@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { advanceRepositoryRetirement } from "../repository-retirement.mjs";
@@ -118,6 +118,7 @@ async function state(h) {
     "collection_erasure_batches",
     "source_facts",
     "collection_items",
+    "object_suppressions",
   ])
     ingestion[table] = await ingestionRows(h, table);
   const pipeline = {};
@@ -298,24 +299,50 @@ test("checkpoint roots that overlap through an ancestor alias are rejected befor
   }
 });
 
+test("dangling checkpoint ancestors are rejected before either fence", async (t) => {
+  for (const root of ["authority", "cache"]) {
+    await t.test(root, async (t) => {
+      const h = await setup(t);
+      const alias = join(h.directory, "checkpoint-alias");
+      const missingVolume = join(h.directory, "missing-volume");
+      const unavailableRoot = join(alias, "missing", root);
+      const scopedCheckpointStore = new components.github.FileCheckpointStore(
+        root === "cache" ? unavailableRoot : h.cache,
+        { tombstoneDirectory: root === "authority" ? unavailableRoot : h.authorityDirectory },
+      ).forRepository(2);
+      await symlink(missingVolume, alias, process.platform === "win32" ? "junction" : "dir");
+      const before = await state(h);
+      const target = await readlink(alias);
+      await assert.rejects(
+        advanceRepositoryRetirement(h.input, { ...h.dependencies, scopedCheckpointStore }),
+        /^Error: Unsafe checkpoint directory$/,
+      );
+      assert.deepEqual(await state(h), before);
+      assert.equal(await readlink(alias), target);
+      assert.equal(await files(missingVolume), null);
+    });
+  }
+});
+
 test("the driver checks source ledger column grants for a non-owner before changing any store", async (t) => {
   const h = await setup(t);
+  const guide = await readFile(new URL("../../../docs/source-retention-boundary.md", import.meta.url), "utf8");
+  const grants = guide.match(/^```sql\r?\n([\s\S]*?)^```$/m)?.[1];
+  assert.ok(grants, "the guide provides cross-schema grants for the retirement role");
   await h.engine.exec(`
-    CREATE ROLE synthetic_retirement_driver NOLOGIN;
-    GRANT USAGE ON SCHEMA leaderboard_ingestion, leaderboard_pipeline TO synthetic_retirement_driver;
-    GRANT SELECT, UPDATE ON leaderboard_ingestion.repository_access TO synthetic_retirement_driver;
-    GRANT SELECT, INSERT ON leaderboard_ingestion.repository_retirements TO synthetic_retirement_driver;
-    GRANT SELECT ON leaderboard_ingestion.source_facts TO synthetic_retirement_driver;
-    GRANT INSERT (repository_id, subject_id, reason) ON leaderboard_ingestion.object_suppressions
-      TO synthetic_retirement_driver;
+    CREATE ROLE repository_retirement NOLOGIN;
+    GRANT USAGE ON SCHEMA leaderboard_ingestion, leaderboard_pipeline TO repository_retirement;
+    GRANT SELECT, UPDATE ON leaderboard_ingestion.repository_access TO repository_retirement;
+    GRANT SELECT, INSERT ON leaderboard_ingestion.repository_retirements TO repository_retirement;
     GRANT EXECUTE ON FUNCTION leaderboard_ingestion.erase_collected_source_batch(text,text,integer)
-      TO synthetic_retirement_driver;
+      TO repository_retirement;
     GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA leaderboard_pipeline
-      TO synthetic_retirement_driver;
+      TO repository_retirement;
+    ${grants}
   `);
   const transaction = (work) =>
     h.db.transaction(async (tx) => {
-      await tx.query("SET LOCAL ROLE synthetic_retirement_driver");
+      await tx.query("SET LOCAL ROLE repository_retirement");
       return work(tx);
     });
   const db = { query: (sql, params) => transaction((tx) => tx.query(sql, params)), transaction };
@@ -326,12 +353,12 @@ test("the driver checks source ledger column grants for a non-owner before chang
 
   await h.db.query(`GRANT SELECT (batch_id, batch_limit, status, attempt, deleted_count,
     source_facts_remaining, completed_at) ON leaderboard_ingestion.collection_erasure_batches
-    TO synthetic_retirement_driver`);
+    TO repository_retirement`);
   await assert.rejects(advance(restricted), { code: "42501", message: /collection_erasure_batches/ });
   assert.deepEqual(await state(h), before);
 
   await h.db.query(`GRANT SELECT (operation_id) ON leaderboard_ingestion.collection_erasure_batches
-    TO synthetic_retirement_driver`);
+    TO repository_retirement`);
   await assert.rejects(db.query("SELECT active_fact_keys FROM leaderboard_ingestion.collection_erasure_batches"), {
     code: "42501",
   });
@@ -339,9 +366,20 @@ test("the driver checks source ledger column grants for a non-owner before chang
     code: "42501",
   });
   await assert.rejects(db.query("DELETE FROM leaderboard_ingestion.source_facts"), { code: "42501" });
+  assert.deepEqual(await pgRows(h, "issue_transfer_index"), [], "ordinary issues have no indexed transfer edges");
   const complete = await until(restricted, (result) => result.status === "internal_components_erased");
   assert.equal(complete.receipts.source.sourceFactsRemaining, false);
   assert.deepEqual(await ingestionRows(h, "source_facts"), []);
+  assert.deepEqual(
+    (
+      await h.db.query(`SELECT repository_id::text, subject_id, reason
+        FROM leaderboard_ingestion.object_suppressions ORDER BY repository_id, subject_id`)
+    ).rows,
+    [
+      { repository_id: "2", subject_id: "SYNTHETIC_ISSUE_1", reason: "unavailable" },
+      { repository_id: "2", subject_id: "SYNTHETIC_ISSUE_2", reason: "unavailable" },
+    ],
+  );
   assert.deepEqual((await advance(restricted, complete.cursor)).receipts, complete.receipts);
 });
 

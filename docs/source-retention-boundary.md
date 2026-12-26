@@ -92,14 +92,24 @@ usable by existing clients, but this driver rejects it before retirement.
 Preflight checks the exact marker binding and the cache, authority, namespace and
 payload directory layout without creating a marker or deleting files. It resolves
 missing cache and authority directories through their nearest existing ancestors
-to detect overlap. Source progress checks the exact six-field operation and
-repository generation under the existing repository lock.
+to detect overlap and rejects dangling ancestor symlinks. Source progress checks
+the exact six-field operation and repository generation under the existing
+repository lock.
 
 Use the grants described in [collection retirement](collection-retirement.md) and
-[derived retirement](pipeline-derived-retirement.md). Derived scope validation
-reads source facts, and retirement of indexed issue-transfer records can insert
-unavailable object suppressions. The driver also needs
-`SELECT` on `operation_id`, `batch_id`, `batch_limit`, `status`, `attempt`,
+[derived retirement](pipeline-derived-retirement.md). Derived retirement reads
+source facts during scope validation. When the issue-transfer index is installed,
+it can insert unavailable object suppressions for ordinary issue normalizations
+even when they have no transfer edge. Grant these privileges to the host role,
+shown here as `repository_retirement`.
+
+```sql
+GRANT SELECT ON leaderboard_ingestion.source_facts TO repository_retirement;
+GRANT INSERT (repository_id, subject_id, reason)
+  ON leaderboard_ingestion.object_suppressions TO repository_retirement;
+```
+
+The driver also needs `SELECT` on `operation_id`, `batch_id`, `batch_limit`, `status`, `attempt`,
 `deleted_count`, `source_facts_remaining` and `completed_at` in
 `leaderboard_ingestion.collection_erasure_batches`. Source preflight checks these
 column privileges before the first fence, without reading any ledger rows for a
@@ -188,8 +198,8 @@ exact fact/repository bindings, including sources with no recognized metric fact
 
 The [store-backed integration cases](../infra/retention/test/repository-retirement.test.mjs)
 use the actual PGlite adapter, Controls SQLite store and private
-`FileCheckpointStore`. They cover checkpoint aliases and non-owner ledger grants,
-exact authority and authorization errors during batch writes, interrupted admission
+`FileCheckpointStore`. They cover checkpoint aliases and dangling ancestors,
+non-owner grants, exact authority and authorization errors during batch writes, interrupted admission
 and acknowledgement, durable reopen, final receipt-disclosure denial, same-process
 concurrent calls with a forced absent-ID admission race, changed retry limits,
 bounded metadata discovery, multiple blocked source receipts and retained proof.
