@@ -241,8 +241,8 @@ Use [`.env.example`](.env.example) to configure the Node.js service and database
 | `SERVICE_HOST` / `SERVICE_PORT` | `127.0.0.1` / `3001` | Local bind host and port for `@pick-your-ai/service` |
 | `DATABASE_URL` | `postgres://leaderboard:leaderboard@127.0.0.1:5432/leaderboard_dev` | Local PostgreSQL 17 connection string for `compose.yaml` |
 | `ALLOW_SYNTHETIC_FIXTURES` | `0` | Must be explicitly set to `1` to load synthetic fixtures into a local DB |
-| `PUBLIC_ORIGIN` | `https://leaderboard.pickyour.ai` | Configured target origin for local plans/examples (not hosting approval) |
-| `CONTROLS_OAUTH_CALLBACK` | `https://leaderboard.pickyour.ai/controls/auth/callback` | Callback URL template for local controls configuration |
+
+`PUBLIC_ORIGIN` and `CONTROLS_OAUTH_CALLBACK` in `.env.example` are planning examples. The controls host supplies the exact HTTPS origin when constructing the server. Register `${{origin}}/controls/auth/callback` with the OAuth provider as described in the [contributor controls integration guide](docs/contributor-controls.md#integration).
 
 The web frontend defaults to the same-origin `/api/v1`. To override it, export `VITE_PUBLIC_API_BASE` in the shell before running `npm run dev:web` or `npm run build`, or set it in `apps/web/.env.local`. Vite loads its environment files from `apps/web`.
 
