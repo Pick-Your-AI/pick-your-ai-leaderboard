@@ -28,7 +28,7 @@ The [architecture baseline](ARCHITECTURE.md) also records planned boundaries suc
 
 ## Local startup
 
-Start PostgreSQL and wait for it to accept TCP connections before applying migrations.
+Copy `.env.example` to the root `.env` for the service and database commands. Start PostgreSQL and wait for it to accept TCP connections before applying migrations.
 
 ```bash
 cp .env.example .env
@@ -37,7 +37,9 @@ docker compose up --wait db && npm run db:migrate
 
 In separate terminals run `npm run dev:service` and `npm run dev:web`. The service binds to `127.0.0.1:3001`, and the web development server uses `127.0.0.1:5173`. For collection with an approved host module, follow the [worker entrypoint guide](worker-entrypoint.md).
 
-The browser defaults to the [public API UI](remote-ui.md), using `VITE_PUBLIC_API_BASE` or same-origin `/api/v1`. The development server proxies that default path to the local service. The [read API](read-api.md) returns unavailable data and health when no approved public snapshot source is supplied; merely starting the database and development servers does not publish rankings. Select `?ui=prototype` to view the explicitly fictional boards and evidence, or `?ui=api` to return to API mode. The browser remembers an explicit mode choice. API failures never switch to synthetic data.
+The browser defaults to the [public API UI](remote-ui.md) at same-origin `/api/v1`. To override the API base, export `VITE_PUBLIC_API_BASE` in the shell before running `npm run dev:web` or set it in `apps/web/.env.local`. Vite loads its environment files from `apps/web`.
+
+The development server proxies the default path to the local service. The [read API](read-api.md) returns unavailable data and health when no approved public snapshot source is supplied; merely starting the database and development servers does not publish rankings. Select `?ui=prototype` to view the explicitly fictional boards and evidence, or `?ui=api` to return to API mode. The browser remembers an explicit mode choice. API failures never switch to synthetic data.
 
 Prototype route links, the guide's displayed example URLs, and the live-wall configurator's displayed and copied URL carry `ui=prototype` along with their selected scope and snapshot. A recipient can therefore reproduce the fictional view in a fresh browser or one that previously selected API mode. Opening a prototype from a remembered preference also makes that choice explicit in the current address without adding a history entry; Back and Forward preserve the selected scope. Explicit API links and the protected account and administration entry points keep their existing mode and navigation behavior.
 
@@ -53,7 +55,7 @@ Fixtures live under `tests/fixtures/` and are fictional, explicitly marked, cros
 ALLOW_SYNTHETIC_FIXTURES=1 npm run db:seed:synthetic
 ```
 
-Migrations use paired `.up.sql` and `.down.sql` files. The runner stores checksums and refuses to silently accept edits to an applied migration. `npm run db:validate` applies migrations, rolls back the last one, and reapplies it. Set `DATABASE_URL` to a clean disposable local database with a name ending in `_dev` or `_test`. The command leaves the migrations applied. To manually roll back one migration, set `ALLOW_LOCAL_DB_ROLLBACK=1` before `npm run db:rollback`.
+Migrations use paired `.up.sql` and `.down.sql` files. The runner stores checksums and refuses to silently accept edits to an applied migration. `npm run db:validate` applies migrations, rolls back the last one, and reapplies it. Set `DATABASE_URL` to a clean disposable local database with a name ending in `_dev` or `_test`. The command leaves the migrations applied. To manually roll back the most recent migration, run `ALLOW_LOCAL_DB_ROLLBACK=1 npm run db:rollback`.
 
 Synthetic rows are marked in the database. The fixture seeding command does not collect real source data and is not wired to the worker's source collection.
 

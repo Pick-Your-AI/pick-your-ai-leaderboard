@@ -7,7 +7,7 @@
    "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
    "language": "JavaScript",
    "license": "MIT",
-   "override_sha256": "141e8ac29a0111a993d9343dfedbde34dc7f99022b96e2914d57fb603d276163",
+   "override_sha256": "03ee9961988266ba1c0227188d4ef13b4a22812b2d38de24e2dfbf923d42fbd6",
    "owner": "Pick-Your-AI",
    "repo": "pick-your-ai-leaderboard",
    "topics": [
@@ -38,13 +38,13 @@
   "scope": "recorded-outputs",
   "version": 1
  },
- "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
+ "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
  "inputs": {
   "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
   "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
   "language": "JavaScript",
   "license": "MIT",
-  "override_sha256": "141e8ac29a0111a993d9343dfedbde34dc7f99022b96e2914d57fb603d276163",
+  "override_sha256": "03ee9961988266ba1c0227188d4ef13b4a22812b2d38de24e2dfbf923d42fbd6",
   "owner": "Pick-Your-AI",
   "repo": "pick-your-ai-leaderboard",
   "topics": [
@@ -111,7 +111,7 @@
      "text": "MIT"
     }
    ],
-   "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
+   "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
    "icon_source": "override",
    "px": [
     2560,
@@ -123,21 +123,15 @@
   },
   "card.svg": {
    "bytes": 28167,
-   "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
+   "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
    "repository_id": 1422874501,
    "sha256": "dd7aeddb699dd18d7bc85a6c5bce0a8d8405987efb969bc01aa75a7fb9e1ac3c"
   }
  },
  "provenance": {
-  "fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
-  "first_run_at": "2026-12-18T02:05:42Z",
-  "last_changed_at": "2026-12-18T20:20:53Z",
-  "last_run_at": "2026-12-18T20:20:53Z",
-  "publisher": "CompleteTech LLC",
-  "run_count": 2,
-  "skill": "github-showcase-skill",
-  "skill_url": "https://github.com/CompleteTech-Skills/github-showcase-skill",
-  "skill_version": "1.0.0",
+  "fingerprint": "4605f982dda9c2b0da87fd2b24f97ac68355fc34f95587920fa3ca964b65fd63",
+  "fingerprint_method": "SHA-256 of UTF-8 JSON containing config_sha256, inputs and local_render, with sorted keys and compact separators.",
+  "renderer": "local_render",
   "standard": "ct-std-v1",
   "surfaces": [
    "docs/images/banner.png",
@@ -152,7 +146,42 @@
  "skill_version": "1.0.0",
  "standard": "ct-std-v1",
  "local_render": {
+  "font": {
+   "path": "apps/web/src/styles/brand/space-grotesk-var.woff2",
+   "sha256": "0640890476fc1198ab4de571fb658de443c4d85b66466ec09534a8737ab1ce9d",
+   "weight": 600
+  },
+  "method": "Re-rendered the banner attribute pills and the card Node label from the checked-in font and showcase chips, retaining the source layout and icon.",
+  "override": {
+   "path": ".github/showcase.yml",
+   "sha256": "03ee9961988266ba1c0227188d4ef13b4a22812b2d38de24e2dfbf923d42fbd6"
+  },
   "source_commit": "2e549c6360b77fb7357236b12678aa550f9497f4",
+  "source_config_sha256": "300b5450ece5975a6c6b35a7550fd3e8921fad5cd5d31a727fdd69af2f4db4e1",
+  "source_fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718",
+  "source_inputs": {
+   "description": "Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.",
+   "icon_sha256": "a6b9e3b330b26a1b74e26da2115a47ae28e00c527efad382d9c0065f74559414",
+   "language": "JavaScript",
+   "license": "MIT",
+   "override_sha256": "141e8ac29a0111a993d9343dfedbde34dc7f99022b96e2914d57fb603d276163",
+   "owner": "Pick-Your-AI",
+   "repo": "pick-your-ai-leaderboard",
+   "topics": [
+    "community",
+    "contributors",
+    "github-api",
+    "infrastructure",
+    "javascript",
+    "leaderboard",
+    "metrics",
+    "open-source",
+    "pick-your-ai",
+    "python"
+   ],
+   "type": "infrastructure",
+   "visibility": "public"
+  },
   "source_outputs": {
    "docs/images/banner.png": {
     "sha256": "9811748c64569f64c1cf086ef38ee8a99ab5e0f8e0bcd6b05891aa1260d7046f"
@@ -161,20 +190,19 @@
     "sha256": "6d8b928b680bbe71153a895ef0de690ff7847a551c03aca9d92ff10ee7422dee"
    }
   },
-  "override": {
-   "path": ".github/showcase.yml",
-   "sha256": "03ee9961988266ba1c0227188d4ef13b4a22812b2d38de24e2dfbf923d42fbd6"
-  },
-  "font": {
-   "path": "apps/web/src/styles/brand/space-grotesk-var.woff2",
-   "sha256": "0640890476fc1198ab4de571fb658de443c4d85b66466ec09534a8737ab1ce9d",
-   "weight": 600
+  "source_run": {
+   "first_run_at": "2026-12-18T02:05:42Z",
+   "last_changed_at": "2026-12-18T20:20:53Z",
+   "last_run_at": "2026-12-18T20:20:53Z",
+   "publisher": "CompleteTech LLC",
+   "run_count": 2,
+   "skill": "github-showcase-skill",
+   "skill_url": "https://github.com/CompleteTech-Skills/github-showcase-skill",
+   "skill_version": "1.0.0"
   },
   "tools": {
-   "fontTools": "4.69.1",
-   "Pillow": "13.0.0"
-  },
-  "method": "Re-rendered the banner attribute pills and the card Node label from the checked-in font and showcase chips, retaining the source layout and icon.",
-  "source_fingerprint": "ebf4e968ab463c4c9a1bb5e373c8437a6e15516d12eea315cfc8b99c1e17f718"
+   "Pillow": "13.0.0",
+   "fontTools": "4.69.1"
+  }
  }
 }

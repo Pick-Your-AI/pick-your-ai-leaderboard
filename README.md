@@ -120,8 +120,9 @@ For collection with an approved host module, follow the [worker entrypoint guide
 | `npm test` | Run Node.js unit and integration tests across `packages/`, `apps/`, and `infra/` |
 | `npm run test:browser` | Typecheck browser suite and run Playwright + axe-core accessibility tests |
 | `npm run test:wall-soak` | Build and run live-wall soak assertions and Playwright soak checks |
-| `npm run db:migrate` / `db:rollback` | Apply or roll back PostgreSQL schema migrations in `infra/db/` |
-| `npm run db:seed:synthetic` | Seed explicitly synthetic fixtures into a local database (`ALLOW_SYNTHETIC_FIXTURES=1`) |
+| `npm run db:migrate` | Apply pending PostgreSQL schema migrations in `infra/db/` |
+| `ALLOW_LOCAL_DB_ROLLBACK=1 npm run db:rollback` | Roll back the most recent migration in the local database |
+| `ALLOW_SYNTHETIC_FIXTURES=1 npm run db:seed:synthetic` | Seed explicitly synthetic fixtures into a local database |
 | `npm run db:validate` | Apply migrations, roll back the last one, and reapply it. Point `DATABASE_URL` at a clean disposable local database. |
 
 ### Documentation map
@@ -139,7 +140,7 @@ For collection with an approved host module, follow the [worker entrypoint guide
 
 ## Configuration
 
-Local runtime environment variables are templated in [`.env.example`](.env.example). Never commit credentials, tokens, or real contributor exports.
+Use [`.env.example`](.env.example) to configure the Node.js service and database commands in the root `.env`. Never commit credentials, tokens, or real contributor exports.
 
 | Variable | Default in `.env.example` | Purpose |
 | --- | --- | --- |
@@ -149,7 +150,8 @@ Local runtime environment variables are templated in [`.env.example`](.env.examp
 | `ALLOW_SYNTHETIC_FIXTURES` | `0` | Must be explicitly set to `1` to load synthetic fixtures into a local DB |
 | `PUBLIC_ORIGIN` | `https://leaderboard.pickyour.ai` | Configured target origin for local plans/examples (not hosting approval) |
 | `CONTROLS_OAUTH_CALLBACK` | `https://leaderboard.pickyour.ai/controls/auth/callback` | Callback URL template for local controls configuration |
-| `VITE_PUBLIC_API_BASE` | `/api/v1` | Base API path used by the web frontend |
+
+The web frontend defaults to the same-origin `/api/v1`. To override it, export `VITE_PUBLIC_API_BASE` in the shell before running `npm run dev:web` or `npm run build`, or set it in `apps/web/.env.local`. Vite loads its environment files from `apps/web`.
 
 ## Workflow Diagram
 

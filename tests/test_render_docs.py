@@ -68,6 +68,26 @@ class ReadmeRuntimeTests(unittest.TestCase):
             self.assertIn("`DATABASE_URL`", command)
             self.assertIn("clean disposable", command)
 
+    def test_web_api_base_uses_vite_environment(self):
+        for name, doc in (("README", self.readme), ("runtime guide", self.runtime_guide)):
+            with self.subTest(doc=name):
+                setting = next(line for line in doc.splitlines() if "`VITE_PUBLIC_API_BASE`" in line)
+                self.assertIn("shell", setting)
+                self.assertIn("`apps/web/.env.local`", setting)
+                self.assertIn("root `.env`", doc)
+                self.assertIn("`/api/v1`", setting)
+
+    def test_database_commands_document_required_opt_ins(self):
+        for script, opt_in in (
+            ("db:rollback", "ALLOW_LOCAL_DB_ROLLBACK=1"),
+            ("db:seed:synthetic", "ALLOW_SYNTHETIC_FIXTURES=1"),
+        ):
+            with self.subTest(script=script):
+                row = next(line for line in self.readme.splitlines() if line.startswith("| ") and script in line)
+                command = f"{opt_in} npm run {script}"
+                self.assertTrue(row.startswith(f"| `{command}` |"), row)
+                self.assertIn(command, self.runtime_guide)
+
     def test_repository_layout_identifies_separate_webhook_receiver(self):
         service = next(line for line in self.readme.splitlines() if line.startswith("| `apps/service` |"))
         ingestion = next(line for line in self.readme.splitlines() if line.startswith("| `packages/ingestion` |"))
@@ -115,6 +135,37 @@ class ShowcaseTests(unittest.TestCase):
         self.assertTrue(self.readme.startswith('<p align="center">\n  <img src="docs/images/banner.png"'))
         self.assertNotIn("README.md", self.stamp["provenance"]["surfaces"])
         self.assertNotIn("README.md", self.stamp["evidence"]["outputs"])
+
+    def test_showcase_stamp_fingerprints_current_render_inputs(self):
+        stamp = self.stamp
+        local_render = stamp["local_render"]
+        evidence = stamp["evidence"]
+        current_inputs = stamp["inputs"]
+        self.assertEqual(sha256_file(".github/showcase.yml"), current_inputs["override_sha256"])
+        self.assertEqual(current_inputs, evidence["inputs"])
+        self.assertEqual(stamp["config_sha256"], evidence["config_sha256"])
+        self.assertEqual(current_inputs["override_sha256"], local_render["override"]["sha256"])
+        for name in ("override", "font"):
+            file = local_render[name]
+            self.assertEqual(sha256_file(file["path"]), file["sha256"])
+
+        # The local render's fingerprint covers its source, tool and font records too.
+        payload = {key: stamp[key] for key in ("config_sha256", "inputs", "local_render")}
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        fingerprint = hashlib.sha256(encoded).hexdigest()
+        self.assertEqual(fingerprint, stamp["fingerprint"])
+        self.assertEqual(fingerprint, stamp["provenance"]["fingerprint"])
+        self.assertEqual("local_render", stamp["provenance"]["renderer"])
+        for filename in ("banner.png", "card.svg"):
+            self.assertEqual(fingerprint, stamp["outputs"][filename]["fingerprint"])
+            self.assertEqual((ROOT / "docs/images" / filename).stat().st_size, stamp["outputs"][filename]["bytes"])
+
+        source = json.loads((ROOT / "assets/social-preview.provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(source["generator"]["source_commit"], local_render["source_commit"])
+        self.assertEqual(source["inputs"]["config_sha256"], local_render["source_config_sha256"])
+        self.assertEqual(source["inputs"]["showcase_override"]["sha256"], local_render["source_inputs"]["override_sha256"])
+        self.assertNotEqual(current_inputs["override_sha256"], local_render["source_inputs"]["override_sha256"])
+        self.assertNotEqual(fingerprint, local_render["source_fingerprint"])
 
     def test_social_preview_provenance_matches_checked_in_png(self):
         path = "assets/social-preview.png"
