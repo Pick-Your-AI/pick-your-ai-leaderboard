@@ -39,8 +39,8 @@ export function Programs({
         .
       </p>
       <p>
-        Program links keep your dates, contribution roles and account-type filter, and start a new snapshot. Repository
-        and workstream filters reset unless you choose a repository below.
+        Contributor, activity and category links start a new snapshot. They keep your dates, contribution roles and
+        account type and clear the previous repository, workstream and merge target.
       </p>
       <p>
         Membership at event time uses known historical associations. Membership current at snapshot cutoff uses the

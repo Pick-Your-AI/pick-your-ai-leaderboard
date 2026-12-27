@@ -66,11 +66,11 @@ Changes to research findings or imported builder contracts belong in the [resear
 
 ## Access, branches and reviews
 
-Early contributors push branches named `contrib/<your-login>/<topic>` to this repository; other contributors work from a fork. Every pull request into `main` needs one approval from someone other than its author, and only maintainers merge. The [organization contributing rules](https://github.com/Pick-Your-AI/.github/blob/main/CONTRIBUTING.md) define roles, credentials and enforcement.
+Early contributors push branches named `contrib/<your-login>/<topic>` to this repository; other contributors work from a fork. Every pull request into `main` needs approvals from two different reviewers other than the author, and only maintainers merge. The [organization contributing rules](https://github.com/Pick-Your-AI/.github/blob/main/CONTRIBUTING.md) define roles, credentials and enforcement.
 
 ### Access and roles
 
-Current naming uses `Organization Maintainers` for the top-level team, `Contributor Leaderboard` for this repository's contributor team, `Lead Maintainers - Contributor Leaderboard` for its specialist lead team, and `Lead Maintainers - Websites` for shared website leadership. The `Websites` parent team and `Early Contributors` retain their names. GitHub grants remain authoritative; this naming update does not change permissions or assign operational ownership. Team membership and settings are managed by organization owners and designated GitHub team maintainers under the [accepted delegation record](https://github.com/Pick-Your-AI/.github/issues/18). [CODEOWNERS](.github/CODEOWNERS) routes review only and grants no access, and team membership does not waive the pull request approval and required checks above.
+Current naming uses `Organization Maintainers` for the top-level team, `Contributor Leaderboard` for this repository's contributor team, `Lead Maintainers - Contributor Leaderboard` for its specialist lead team, and `Lead Maintainers - Websites` for shared website leadership. The `Websites` parent team and `Early Contributors` retain their names. GitHub grants remain authoritative; this naming update does not change permissions or assign operational ownership. Team membership and settings are managed by organization owners and designated GitHub team maintainers under the [accepted delegation record](https://github.com/Pick-Your-AI/.github/issues/18). [CODEOWNERS](.github/CODEOWNERS) routes review only and grants no access, and team membership does not waive the pull request approvals and required checks above.
 
 ## Review and completion
 

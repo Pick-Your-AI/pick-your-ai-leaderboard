@@ -189,3 +189,11 @@ export function nextWallPage(frame: WallFrame, mode: WallMode): { position: Wall
     pin: mode === "frozen" ? content.value.snapshotId : null,
   };
 }
+
+export const WALL_POLL_BASE_MS = 20_000;
+export const WALL_POLL_MAX_MS = 300_000;
+
+export function nextWallPollDelayMs(consecutiveErrors: number): number {
+  if (consecutiveErrors <= 0) return WALL_POLL_BASE_MS;
+  return Math.min(WALL_POLL_MAX_MS, WALL_POLL_BASE_MS * 2 ** Math.min(consecutiveErrors, 4));
+}

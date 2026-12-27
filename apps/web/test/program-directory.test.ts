@@ -63,8 +63,11 @@ test("deployed display metadata retains the five reviewed Project identities and
         .map((field: { name: string }) => field.name),
     );
   }
-  assert.deepEqual(directory.programs[0]!.repositoryIds, directory.programs[1]!.repositoryIds);
-  assert.equal(directory.repositories.length, 4);
+  assert.deepEqual(directory.programs[0]!.repositoryIds, ["1421934086"]);
+  assert.deepEqual(directory.programs[1]!.repositoryIds, ["1437739257", "1421934086"]);
+  assert.equal(directory.repositories.length, 5);
+  assert.equal(directory.repositories.find((repo) => repo.id === "1422238606")?.name, "pick-your-ai-website");
+  assert.equal(directory.repositories.find((repo) => repo.id === "1437739257")?.name, "pick-your-ai-market-research");
   assert.match(directory.sourceUrl, /\/blob\/699550ee6030f2c53ac174d779319cde264f5f1f\/planning\//);
   assert.equal("issue_pr_observation_window" in directory, false);
 });
@@ -156,6 +159,19 @@ test("program links preserve dates, roles and actors while retiring unrelated sc
   assert.equal(params.get("context"), "current");
   assert.equal(params.get("role"), "author");
   assert.equal(params.get("snapshot"), null);
+});
+
+test("program links reset the previous repository's merge target without changing the original selection", () => {
+  const selected = selection("?repository=old&branch=release%2Fdemo&metric=pr_merged");
+  const entry = directory.programs[0]!;
+  for (const repository of [null, entry.repositoryIds[0]!]) {
+    const href = programHref("/contributors", selected, directory, [entry], "event", repository);
+    const target = selection(new URL(href, "https://example.invalid").search);
+    assert.equal(target.repository, repository);
+    assert.equal(target.branch, undefined);
+    assert.equal(target.metric, "pr_merged");
+  }
+  assert.equal(selected.branch, "release/demo");
 });
 
 test("union and unboarded links use the shared exact-scope contract, not sums or inferred repository membership", () => {
