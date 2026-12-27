@@ -25,6 +25,11 @@ In a partial clone, a local read can otherwise ask a promisor remote for missing
 objects. Git's [`--no-lazy-fetch` option](https://git-scm.com/docs/git) disables
 that on-demand operation. This fallback requires a Git version supporting the
 option; an unsupported option fails instead of silently relaxing the boundary.
+Before any repository read, the fallback runs `git --no-lazy-fetch --version`.
+If that fails, it stops with a fixed setup error that names the option and does
+not echo the repository path or Git output. Run the same command to check a
+machine offline. For example, Git 2.43.0 rejects the option. This document does
+not state a minimum version, because none is verified here.
 Any separately authorized object preparation belongs to the caller, before the
 fallback is invoked.
 
@@ -34,6 +39,9 @@ replacement handling; retained formatting exclusions; missing-blob failure
 without object-store hydration; successful reads after explicit fixture
 hydration; and stable inputs while a caller reuses its options. It contacts no
 external service and modifies no contribution source.
+The [capability test](../packages/github/test/physical-diff-git-capability.test.mjs)
+puts a synthetic `git` on `PATH` to check the setup error for an unsupported
+build and the normal path for a supported one.
 
 Full SHA syntax alone does not establish the correct PR merge base, default-branch
 integration boundary, source authorization or imported/generated provenance.

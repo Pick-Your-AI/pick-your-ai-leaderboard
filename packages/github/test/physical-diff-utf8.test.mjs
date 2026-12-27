@@ -9,7 +9,7 @@ import { classifyPhysicalDiff, readPinnedGitDiff } from "../dist/index.js";
 async function repository(t) {
   const directory = await mkdtemp(join(tmpdir(), "physical-diff-utf8-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const git = (...args) =>
+  const git = (args, input) =>
     execFileSync(
       "git",
       [
@@ -24,20 +24,35 @@ async function repository(t) {
         "user.email=synthetic@example.invalid",
         ...args,
       ],
-      { encoding: "utf8" },
+      { encoding: "utf8", input },
     ).trim();
-  git("init", "--quiet");
+  git(["init", "--quiet"]);
   await mkdir(join(directory, "src"));
   await mkdir(join(directory, "docs"));
   await writeFile(join(directory, "src", "base.ts"), "export const base = true;\n");
   const commit = () => {
-    git("add", "--all");
-    git("commit", "--quiet", "-m", "Synthetic physical diff fixture");
-    return git("rev-parse", "HEAD");
+    git(["add", "--all"]);
+    git(["commit", "--quiet", "-m", "Synthetic physical diff fixture"]);
+    return git(["rev-parse", "HEAD"]);
   };
-  const rawPath = (bytes) =>
-    Buffer.concat([Buffer.from(join(directory, "src") + "/"), Buffer.from(bytes), Buffer.from(".ts")]);
-  return { directory, commit, rawPath };
+  // Windows cannot round-trip arbitrary Git path bytes through a working tree.
+  // Feed the filename directly to Git, keeping the same blob across a rename.
+  const commitSource = (stem, content, parent) => {
+    const base = git(["hash-object", "-w", "src/base.ts"]);
+    const blob = git(["hash-object", "-w", "--stdin"], content);
+    const src = git(
+      ["mktree", "-z"],
+      Buffer.concat([
+        Buffer.from(`100644 blob ${base}\tbase.ts\0`),
+        Buffer.from(`100644 blob ${blob}\t`),
+        Buffer.from(stem),
+        Buffer.from(".ts\0"),
+      ]),
+    );
+    const tree = git(["mktree", "-z"], `040000 tree ${src}\tsrc\0`);
+    return git(["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", "Synthetic physical diff fixture"]);
+  };
+  return { directory, commit, commitSource };
 }
 
 for (const [kind, bytes] of [
@@ -48,8 +63,7 @@ for (const [kind, bytes] of [
   test(`bounded Git fallback rejects an ${kind} instead of changing the manifest path`, async (t) => {
     const repo = await repository(t);
     const before = repo.commit();
-    await writeFile(repo.rawPath(bytes), "export const changed = true;\n");
-    const after = repo.commit();
+    const after = repo.commitSource(bytes, "export const changed = true;\n", before);
     await assert.rejects(readPinnedGitDiff({ repositoryPath: repo.directory, before, after }), {
       code: "ERR_ENCODING_INVALID_ENCODED_DATA",
     });
@@ -58,11 +72,9 @@ for (const [kind, bytes] of [
 
 test("bounded Git fallback rejects malformed bytes in a rename's original path", async (t) => {
   const repo = await repository(t);
-  const original = repo.rawPath([0xff]);
-  await writeFile(original, "export const renamed = true;\n");
-  const before = repo.commit();
-  await rename(original, join(repo.directory, "src", "renamed.ts"));
-  const after = repo.commit();
+  const content = "export const renamed = true;\n";
+  const before = repo.commitSource([0xff], content);
+  const after = repo.commitSource("renamed", content, before);
   await assert.rejects(readPinnedGitDiff({ repositoryPath: repo.directory, before, after }), {
     code: "ERR_ENCODING_INVALID_ENCODED_DATA",
   });

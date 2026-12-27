@@ -8,6 +8,8 @@ import { PublicScopeProvenance } from "./PublicScope.tsx";
 import { WindowBounds } from "../components/DisplayTimeZone.tsx";
 import { LastVerifiedSnapshot, type SnapshotReference } from "./LastVerifiedSnapshot.tsx";
 import { BrandMark } from "../components/BrandMark.tsx";
+import { RankCell } from "../components/RankCell.tsx";
+import { resultExplanation, resultHeadline, tiedRanks } from "./result-wording.ts";
 import {
   apiBase,
   catalog,
@@ -22,6 +24,7 @@ import {
 import {
   firstWallPage,
   nextWallPage,
+  nextWallPollDelayMs,
   readWallFrame,
   readWallQuery,
   wallBoards,
@@ -310,6 +313,8 @@ function WallDisplay({
   const active = useRef<AbortController | null>(null);
   const recovery = useRef<"page" | "cycle" | null>(null);
   const automaticDue = useRef(false);
+  const consecutiveErrors = useRef(0);
+  const reschedulePoll = useRef<(() => void) | null>(null);
   const region = useRef<HTMLElement>(null);
   const refresh = useCallback(() => {
     if (document.visibilityState !== "visible") return;
@@ -329,6 +334,21 @@ function WallDisplay({
     return () => media.removeEventListener("change", change);
   }, []);
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+    const schedule = () => {
+      if (disposed) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        refresh();
+        schedule();
+      }, nextWallPollDelayMs(consecutiveErrors.current));
+    };
+    const triggerNow = () => {
+      consecutiveErrors.current = 0;
+      refresh();
+      schedule();
+    };
     const visibility = () => {
       const showing = document.visibilityState === "visible";
       setVisible(showing);
@@ -336,15 +356,18 @@ function WallDisplay({
         automaticDue.current = false;
         active.current?.abort();
         setFrame(null);
-      } else refresh();
+      } else triggerNow();
     };
-    const timer = setInterval(refresh, 20_000);
+    reschedulePoll.current = schedule;
+    schedule();
     document.addEventListener("visibilitychange", visibility);
-    addEventListener("focus", refresh);
+    addEventListener("focus", triggerNow);
     return () => {
-      clearInterval(timer);
+      disposed = true;
+      if (reschedulePoll.current === schedule) reschedulePoll.current = null;
+      if (timer !== null) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
-      removeEventListener("focus", refresh);
+      removeEventListener("focus", triggerNow);
     };
   }, [refresh]);
   useEffect(() => {
@@ -355,6 +378,9 @@ function WallDisplay({
     void readWallFrame(base, selected, options, position, pin.current, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return;
+        const hadErrors = consecutiveErrors.current > 0;
+        consecutiveErrors.current = 0;
+        if (hadErrors) reschedulePoll.current?.();
         // The complete frame and current controls have passed validation.
         // Keep only this historical date/reference if a later read fails.
         lastVerified.current = {
@@ -369,6 +395,7 @@ function WallDisplay({
       })
       .catch((failure) => {
         if (!controller.signal.aborted) {
+          consecutiveErrors.current += 1;
           controller.abort();
           automaticDue.current = false;
           const problem = failure instanceof ReadFailure ? failure : new ReadFailure(503, "public_read_unavailable");
@@ -443,6 +470,9 @@ function WallDisplay({
   };
   const content = frame?.content;
   const meta = content?.value;
+  // A rank shared on this page, or continued from the previous page, is shown as a tie.
+  const ties =
+    content?.kind === "board" ? tiedRanks(content.value.rows, frame!.position.previousRank) : new Set<number>();
   const displaySummary = frame
     ? `${frame.content.kind === "board" ? frame.content.value.metric.name : "Contributor roll"} · page ${frame.position.page} · snapshot ${frame.content.value.snapshotId}. Source health: ${frame.health.status === "stale_or_degraded" ? "stale or degraded" : "recently reconciled"}.`
     : "";
@@ -555,7 +585,15 @@ function WallDisplay({
                       const label = actorName(row.actor, row.actorId);
                       return (
                         <tr key={row.actorId}>
-                          <td>{row.rank ?? "Unranked"}</td>
+                          <td>
+                            {row.rank === null ? (
+                              "Unranked"
+                            ) : ties.has(row.rank) ? (
+                              <RankCell row={{ rank: row.rank, tied: true }} />
+                            ) : (
+                              row.rank
+                            )}
+                          </td>
                           <td>
                             <a
                               href={uiHref(`/contributors/${encodeURIComponent(row.actorId)}`, {
@@ -566,12 +604,10 @@ function WallDisplay({
                             >
                               {label}
                             </a>
-                            <span className="api-wall-detail">
-                              {row.result.state} · coverage {row.result.coverage.state}
-                            </span>
+                            <span className="api-wall-detail">{resultExplanation(row.result)}</span>
                           </td>
                           <td>
-                            <strong>{number(row.result.value)}</strong>
+                            <strong>{resultHeadline(row.result)}</strong>
                             <span className="api-wall-detail">
                               {row.pending?.valueClass ?? "Value class unknown"} · {row.pending?.count ?? "Unknown"}{" "}
                               pending

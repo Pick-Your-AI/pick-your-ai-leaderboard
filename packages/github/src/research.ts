@@ -85,7 +85,8 @@ export function classifyResearchRecords(
       !validPath(record.path, false) ||
       !pinnedSha(record.sourceRevision) ||
       record.sourceRevision.toLowerCase() !== diff.after.toLowerCase() ||
-      !pinnedSha(record.blobSha)
+      !pinnedSha(record.blobSha) ||
+      record.blobSha.length !== record.sourceRevision.length
     )
       throw new Error("Verified research record revision and identity required");
     const binding = JSON.stringify([

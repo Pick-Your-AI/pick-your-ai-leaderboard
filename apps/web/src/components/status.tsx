@@ -1,7 +1,7 @@
 import React from "react";
 import type { Coverage } from "@pick-your-ai/contracts";
 import type { EvidenceState, Freshness, SnapshotMeta } from "../data/model.ts";
-import type { SnapshotView } from "../data/source.ts";
+import { combinedCoverageState, type SnapshotView } from "../data/source.ts";
 import { formatDate, formatDateTime } from "../lib/format.ts";
 import { ScopedLink } from "../lib/router.tsx";
 
@@ -169,15 +169,8 @@ export function CoverageNote({ items, windowStart }: { items: Coverage[]; window
   return (
     <details className="coverage-note">
       <summary>
-        <CoverageLabel
-          state={
-            gaps.length === 0
-              ? "complete"
-              : gaps.some((item) => item.state === "unavailable")
-                ? "unavailable"
-                : "partial"
-          }
-        />{" "}
+        {/* The same weakest-state rule as the board and overview, so unknown is never called partial. */}
+        <CoverageLabel state={combinedCoverageState(items)} />{" "}
         {gaps.length === 0
           ? "for every repository in scope"
           : `${gaps.length} of ${items.length} source scopes have gaps`}

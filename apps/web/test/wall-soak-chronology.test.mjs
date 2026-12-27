@@ -666,6 +666,26 @@ test("a prefix trailing action is bounded to the next eligible loop and cannot h
   assert.throws(() => auditFrozenSoak(malformed, { prefix: true }), /timestamp|nonempty text/);
 });
 
+test("a prefix may omit the summary but cannot substitute a directory or dangling link", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "wall-chronology-summary-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, "evidence");
+  const summary = join(input, "summary.json");
+  const output = join(root, "audit.json");
+  await writeFixture(input, prefix(original));
+
+  await mkdir(summary);
+  const directory = run(input, output, ["--prefix"]);
+  assert.notEqual(directory.status, 0);
+  assert.match(directory.stderr, /summary\.json must be a nonempty bounded regular file/);
+  await assert.rejects(readFile(output), { code: "ENOENT" });
+
+  await rm(summary, { recursive: true });
+  await symlink(join(root, "missing.json"), summary);
+  assert.notEqual(run(input, output, ["--prefix"]).status, 0);
+  await assert.rejects(readFile(output), { code: "ENOENT" });
+});
+
 test("actual offline CLI rejects incomplete JSONL, malformed receipts and linked input files without output", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "wall-chronology-invalid-"));
   t.after(() => rm(root, { recursive: true, force: true }));

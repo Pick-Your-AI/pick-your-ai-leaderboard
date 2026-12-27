@@ -53,21 +53,32 @@ try {
   ];
   for (const name of names) {
     const required = names.indexOf(name) < 6 || !prefix;
+    const path = resolve(input, name);
     let handle;
     try {
-      handle = await open(resolve(input, name), constants.O_RDONLY | constants.O_NOFOLLOW);
+      // Windows does not expose O_NOFOLLOW. Check the entry itself before opening
+      // it so a dangling link cannot be mistaken for an absent optional receipt.
+      if (!constants.O_NOFOLLOW && (await lstat(path)).isSymbolicLink())
+        throw new Error(`${name} must not be a symbolic link`);
+      handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     } catch (error) {
       if (!required && error.code === "ENOENT") continue;
       throw error;
     }
     let bytes;
     try {
-      const metadata = await handle.stat();
-      const limit = name === "samples.jsonl" ? 16 * 1024 * 1024 : 1024 * 1024;
-      if (!metadata.isFile() || metadata.size <= 0 || metadata.size > limit)
+      // File IDs can exceed Number.MAX_SAFE_INTEGER on Windows.
+      const metadata = await handle.stat({ bigint: true });
+      const limit = name === "samples.jsonl" ? 16n * 1024n * 1024n : 1024n * 1024n;
+      if (!metadata.isFile() || metadata.size <= 0n || metadata.size > limit)
         throw new Error(`${name} must be a nonempty bounded regular file`);
+      if (!constants.O_NOFOLLOW) {
+        const entry = await lstat(path, { bigint: true });
+        if (!entry.isFile() || entry.dev !== metadata.dev || entry.ino !== metadata.ino)
+          throw new Error(`${name} changed while it was opened. Retain a stable snapshot and retry the audit.`);
+      }
       bytes = await handle.readFile();
-      if (bytes.length !== metadata.size)
+      if (BigInt(bytes.length) !== metadata.size)
         throw new Error(`${name} changed while it was read; retain a stable snapshot and retry the audit`);
     } finally {
       await handle.close();

@@ -112,7 +112,9 @@ cooldown. It has no silent interval default. Its exact procedure is:
    Unknown events remain named in `unknownEventIds` and in the global raw count.
    They cannot create an actor or distinct-artifact total.
 3. Partition by actor, artifact, facet and target. Sort each partition by source
-   time, then event ID. Adjacent events join a session when the gap from the
+   time, then event ID. Compare IDs by UTF-16 code unit, preserving case and
+   distinct Unicode spellings. The same ordering applies to session IDs and
+   actor summaries. Adjacent events join a session when the gap from the
    previous event is less than or equal to the supplied interval. A larger gap
    starts a new session; a chain can therefore be longer than the interval.
 4. Mark a session `reversalSuppressed` when its final supplied state equals its

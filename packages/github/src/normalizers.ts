@@ -3026,6 +3026,9 @@ export interface TriageTransition {
   before: string | null;
   after: string | null;
 }
+// IDs are opaque. Locale collation can tie distinct IDs and make replay depend on input order.
+const compareTriageIds = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+
 /** Explicit policy intervals, not an inferred curation-quality classifier. */
 export function groupTriageTransitions(
   events: readonly TriageTransition[],
@@ -3065,7 +3068,7 @@ export function groupTriageTransitions(
     repeatedStateSuppressed: boolean;
   }> = [];
   for (const bucket of units.values()) {
-    bucket.sort((a, b) => time(a.occurredAt)!.localeCompare(time(b.occurredAt)!) || a.id.localeCompare(b.id));
+    bucket.sort((a, b) => Date.parse(a.occurredAt!) - Date.parse(b.occurredAt!) || compareTriageIds(a.id, b.id));
     const groups: TriageTransition[][] = [];
     for (const event of bucket) {
       const last = groups.at(-1);
@@ -3113,12 +3116,12 @@ export function groupTriageTransitions(
   }
   return {
     policyVersion: policy.version,
-    sessions: sessions.sort((a, b) => a.id.localeCompare(b.id)),
+    sessions: sessions.sort((a, b) => compareTriageIds(a.id, b.id)),
     unknownEventIds: unknown.sort(),
     rawActions: byId.size,
     distinctArtifacts: artifacts.size,
     actorSummaries: [...byActor]
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([left], [right]) => compareTriageIds(left, right))
       .map(([actorId, summary]) => ({
         actorId,
         rawActions: summary.rawActions,
@@ -3140,21 +3143,45 @@ export function parseDeclaredCoauthorTrailers(
   },
 ) {
   if (message.length > 1024 * 1024) throw new Error("Commit message exceeds bounded trailer parser");
-  const names = [...message.matchAll(/^Co-authored-by:\s*([^<\r\n]+?)(?:\s*<[^>\r\n]*>)?\s*$/gim)].map((match) =>
-    match[1]!.trim(),
-  );
-  const coauthors: Array<{ actor: NormalizedGithubActor; verificationReceipt: string }> = [];
+  const names = new Set<string>();
+  for (const match of message.matchAll(
+    /^Co-authored-by:([^<>\r\n\u2028\u2029]*)(?:<[^<>\r\n\u2028\u2029]*>[ \t]*)?$/gim,
+  )) {
+    const name = match[1]!.trim();
+    if (name) names.add(name);
+  }
+  type Coauthor = { actor: NormalizedGithubActor; verificationReceipt: string };
+  const people = new Map<string, Coauthor | null>();
+  for (const { trailerName, actor: source, verificationReceipt } of options.verifiedPeople) {
+    if (!names.has(trailerName) || !text(verificationReceipt)) continue;
+    const previous = people.get(trailerName);
+    // A later duplicate must never resolve a conflict between verified accounts.
+    if (previous === null) continue;
+    const parsed = actor(source);
+    const prior = previous?.actor;
+    if (
+      !parsed ||
+      (prior &&
+        (prior.id !== parsed.id ||
+          prior.kind !== parsed.kind ||
+          (prior.githubNodeId && parsed.githubNodeId && prior.githubNodeId !== parsed.githubNodeId)))
+    ) {
+      people.set(trailerName, null);
+    } else if (!prior || (!prior.githubNodeId && parsed.githubNodeId)) {
+      people.set(trailerName, { actor: parsed, verificationReceipt });
+    }
+  }
+  const coauthors: Coauthor[] = [];
   const assistance: Array<{ model: string; version: string | null }> = [];
   let unresolved = 0;
-  for (const name of new Set(names)) {
+  for (const name of names) {
     const model = options.declaredModels.find((item) => item.trailerName === name);
     if (model) {
       assistance.push({ model: model.model, version: model.version });
       continue;
     }
-    const person = options.verifiedPeople.find((item) => item.trailerName === name && text(item.verificationReceipt));
-    const parsed = person ? actor(person.actor) : null;
-    if (person && parsed) coauthors.push({ actor: parsed, verificationReceipt: person.verificationReceipt });
+    const person = people.get(name);
+    if (person) coauthors.push(person);
     else unresolved++;
   }
   return { coauthors, assistance, unresolvedCount: unresolved };

@@ -14,6 +14,8 @@ const slug = "synthetic-org/synthetic-repo",
   target = "release/previous-target";
 const sha = "b".repeat(40),
   iso = (value) => new Date(value).toISOString();
+const observedAt = Date.now();
+const eventCutoff = iso(observedAt - 1000);
 const scope = components.contracts.canonicalPublicScope({ ...publicScope, repository: "2", branch: target });
 const plain = { ...publicScope, repository: "2" };
 const query = (extra = {}) =>
@@ -33,8 +35,8 @@ const policy = (metricId) => ({
   rank: false,
 });
 function provider(known) {
-  const mergedAt = iso(Date.now() - 86400_000),
-    updatedAt = iso(Date.now() - 3600_000);
+  const mergedAt = iso(observedAt - 86400_000),
+    updatedAt = iso(observedAt - 3600_000);
   const repository = { id: 2, node_id: "R_BRANCH_FIXTURE", full_name: slug, private: false, default_branch: "main" };
   const payloads = Array.from({ length: 5 }, (_, index) => ({
     id: 10 + index,
@@ -51,7 +53,7 @@ function provider(known) {
     base: { ref: "today-retargeted-main", repo: repository },
     user: { id: 101 + index, node_id: `U_BRANCH_${index}`, login: `synthetic-branch-${index}`, type: "User" },
   }));
-  const state = { known, clock: iso(Date.now() + 10_000), graphql: 0, calls: [], forbid: false };
+  const state = { known, clock: iso(observedAt), graphql: 0, calls: [], forbid: false };
   const client = new components.github.GithubReadClient({
     apiOrigin: "https://api.synthetic.invalid",
     token: async () => "synthetic-token",
@@ -107,12 +109,21 @@ function provider(known) {
   });
   return { client, payloads, state, now: () => state.clock };
 }
+async function publicationHarness(t, options) {
+  const h = await harness(t, options);
+  // The provider clock freezes before database setup. Give the initial source
+  // facts that same instant, even if setup finishes after the scan cutoff.
+  await h.db.query(
+    `ALTER TABLE leaderboard_ingestion.source_facts ALTER COLUMN observed_at SET DEFAULT '${iso(observedAt)}'::timestamptz`,
+  );
+  return h;
+}
 async function setup(
   t,
   { known = true, faultAfterFreeze = false, memoryDatabase = false, configuredScopes = [plain, scope] } = {},
 ) {
   const p = provider(known);
-  const h = await harness(t, {
+  const h = await publicationHarness(t, {
     memoryDatabase,
     payloads: p.payloads,
     githubClient: p.client,
@@ -169,7 +180,7 @@ const readScope = (runtime, selected = scope) => runtime.source.read(selected, n
 
 test("native merge-event collection reaches retained proof, selected public board, source links and v5 exports", async (t) => {
   const { h, p, runtime } = await setup(t);
-  const result = await runtime.runOnce({ cutoff: iso(Date.now() - 1000) });
+  const result = await runtime.runOnce({ cutoff: eventCutoff });
   assert.equal(result.state, "published");
   assert.equal(p.state.graphql, 5);
   const saved = await caches(h.db);
@@ -220,7 +231,7 @@ test("native merge-event collection reaches retained proof, selected public boar
 
 test("a fresh run refreshes unknown proof for the identical PR revision without overwriting frozen generations", async (t) => {
   const { h, p, runtime } = await setup(t, { known: false });
-  const cutoff = iso(Date.now() - 1000);
+  const cutoff = eventCutoff;
   assert.equal((await runtime.runOnce({ cutoff })).state, "published");
   const previous = await caches(h.db);
   assert.equal(previous.length, 5);
@@ -257,7 +268,7 @@ test("a fresh run refreshes unknown proof for the identical PR revision without 
 
 test("an empty unknown branch publication still loses public authority if its retained capture is unavailable", async (t) => {
   const { h, runtime } = await setup(t, { known: false });
-  await runtime.runOnce({ cutoff: iso(Date.now() - 1000) });
+  await runtime.runOnce({ cutoff: eventCutoff });
   const before = await readScope(runtime);
   assert.equal(before.selected.rows.length, 0);
   await h.db.query(
@@ -288,7 +299,7 @@ test("a frozen retry reuses exact native capture bytes without any additional pr
 
 test("a corrected merge stays excluded across a fresh proof generation and authorized private comparison", async (t) => {
   const { h, p, runtime } = await setup(t, { memoryDatabase: true });
-  const cutoff = iso(Date.now() - 1000);
+  const cutoff = eventCutoff;
   assert.equal((await runtime.runOnce({ cutoff })).state, "published");
   const previous = await caches(h.db);
   assert.equal(previous.length, 5);
@@ -417,7 +428,7 @@ test("invalid merge-target scopes reject at the approved run boundary before pro
         configuredScopes: [invalidScope],
       });
       assert.deepEqual(p.state.calls, [], "construction does not read the provider");
-      await assert.rejects(runtime.runOnce({ cutoff: iso(Date.now() - 1000) }), /invalid_public_scope/);
+      await assert.rejects(runtime.runOnce({ cutoff: eventCutoff }), /invalid_public_scope/);
       assert.deepEqual(p.state.calls, [], "invalid approved scope cannot start provider collection");
       await assert.rejects(readScope(runtime), /invalid_public_scope/);
       assert.deepEqual(p.state.calls, [], "invalid scope cannot reach provider access through a read");
@@ -493,7 +504,7 @@ const removeMergeCompatibility = (options) => {
 test("a retained merge-target replacement cannot borrow built-in compatibility after its option is removed", async (t) => {
   const { h, runtime, custom } = await replacementSetup(t);
   removeMergeCompatibility(h.options);
-  await assert.rejects(runtime.runOnce({ cutoff: iso(Date.now() - 1000) }), mergeProviderUnavailable);
+  await assert.rejects(runtime.runOnce({ cutoff: eventCutoff }), mergeProviderUnavailable);
   assert.equal(custom.calls, 0);
   await assertNoMergePublication(h);
 });
@@ -503,7 +514,7 @@ test("merge-target compatibility lost across the awaited replacement result cann
     await Promise.resolve();
     removeMergeCompatibility(options);
   });
-  await assert.rejects(runtime.runOnce({ cutoff: iso(Date.now() - 1000) }), mergeProviderUnavailable);
+  await assert.rejects(runtime.runOnce({ cutoff: eventCutoff }), mergeProviderUnavailable);
   assert.equal(custom.calls, 1);
   await assertNoMergePublication(h);
 });
@@ -529,7 +540,7 @@ test("merge-target compatibility is checked after the source lock and before cac
         },
       }),
     );
-  await assert.rejects(runtime.runOnce({ cutoff: iso(Date.now() - 1000) }), mergeProviderUnavailable);
+  await assert.rejects(runtime.runOnce({ cutoff: eventCutoff }), mergeProviderUnavailable);
   assert.equal(changed, true);
   assert.equal(custom.calls, 1);
   await assertNoMergePublication(h);
@@ -560,7 +571,7 @@ test("merge-target compatibility lost during new cache dependency retention roll
         },
       }),
     );
-  await assert.rejects(runtime.runOnce({ cutoff: iso(Date.now() - 1000) }), mergeProviderUnavailable);
+  await assert.rejects(runtime.runOnce({ cutoff: eventCutoff }), mergeProviderUnavailable);
   assert.equal(changed, true);
   assert.equal(custom.calls, 1);
   await assertNoMergePublication(h);
@@ -568,7 +579,7 @@ test("merge-target compatibility lost during new cache dependency retention roll
 
 test("a retained merge-target cache is withheld when compatibility disappears during dependency capture", async (t) => {
   const { h, p, runtime, custom } = await replacementSetup(t);
-  const cutoff = iso(Date.now() - 1000);
+  const cutoff = eventCutoff;
   assert.equal((await runtime.runOnce({ cutoff })).state, "published");
   assert.equal(custom.calls, 5);
   const beforeCaches = await caches(h.db),
@@ -596,7 +607,7 @@ test("a retained merge-target cache is withheld when compatibility disappears du
 
 test("SQL merge-target publication cannot gain SQLite visibility after provider compatibility is lost", async (t) => {
   const { h, p, runtime, custom } = await replacementSetup(t);
-  const cutoff = iso(Date.now() - 1000);
+  const cutoff = eventCutoff;
   let changed = false;
   afterMergeTransaction(
     h,
@@ -628,7 +639,7 @@ test("SQL merge-target publication cannot gain SQLite visibility after provider 
 
 test("an explicitly compatible replacement preserves native merge proof and selected publication", async (t) => {
   const { h, p, runtime, custom } = await replacementSetup(t);
-  assert.equal((await runtime.runOnce({ cutoff: iso(Date.now() - 1000) })).state, "published");
+  assert.equal((await runtime.runOnce({ cutoff: eventCutoff })).state, "published");
   assert.equal(custom.calls, 5);
   assert.equal(p.state.graphql, 5);
   const saved = await caches(h.db);
@@ -649,7 +660,7 @@ test("adding an unused replacement option does not reclassify the captured built
     unused++;
     throw new Error("unused merge-target replacement");
   };
-  assert.equal((await runtime.runOnce({ cutoff: iso(Date.now() - 1000) })).state, "published");
+  assert.equal((await runtime.runOnce({ cutoff: eventCutoff })).state, "published");
   assert.equal(unused, 0);
   assert.equal(p.state.graphql, 5);
   assert.equal((await readScope(runtime)).selected.rows.length, 5);
@@ -898,7 +909,7 @@ async function pairFieldMergeSetup(t, { freeze = true, replay = false } = {}) {
     unboundSubject: null,
     unboundObservedAt: null,
   };
-  const h = await harness(t, {
+  const h = await publicationHarness(t, {
     memoryDatabase: true,
     githubClient: p.client,
     now: p.now,
@@ -1903,7 +1914,7 @@ async function boundedMergeSourceRead(h, runtime) {
 
 test("bounded history reads retain native merge-target source authority without provider reads", async (t) => {
   const { h, p, runtime } = await setup(t, { memoryDatabase: true, configuredScopes: [scope] });
-  assert.equal((await runtime.runOnce({ cutoff: iso(Date.now() - 1000) })).state, "published");
+  assert.equal((await runtime.runOnce({ cutoff: eventCutoff })).state, "published");
   const ordinary = await readScope(runtime);
   const saved = await caches(h.db);
   const requests = p.state.calls.length;
@@ -1926,7 +1937,7 @@ test("bounded history reads retain native merge-target source authority without 
 
 test("bounded history SQL minimizes source documents and withholds oversized merge bindings", async (t) => {
   const { h, p, runtime } = await setup(t, { memoryDatabase: true, configuredScopes: [scope] });
-  assert.equal((await runtime.runOnce({ cutoff: iso(Date.now() - 1000) })).state, "published");
+  assert.equal((await runtime.runOnce({ cutoff: eventCutoff })).state, "published");
   const { read, captured } = await boundedMergeSourceRead(h, runtime);
   const savedCaches = await caches(h.db);
   const savedSnapshots = await mergeSnapshots(h);

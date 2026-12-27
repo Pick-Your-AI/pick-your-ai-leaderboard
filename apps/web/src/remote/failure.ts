@@ -6,8 +6,14 @@ import type { ReadFailure } from "./client.ts";
  */
 export const liveDataMissing = (error: ReadFailure) => error.code === "http_404";
 
+export const pageLinkCode = (code: unknown) =>
+  code === "cursor_expired_refetch" || code === "cursor_policy_changed_refetch";
+
+export const pageLinkInvalid = (error: ReadFailure) => error.status === 410 && pageLinkCode(error.code);
+
 export function failureTitle(error: ReadFailure): string {
   if (liveDataMissing(error)) return "Live data isn’t available yet";
+  if (pageLinkInvalid(error)) return "Page link no longer valid";
   if (error.status === 404) return "Public record unavailable";
   if (error.status === 410) return "Selection expired or revoked";
   if (error.status === 429) return "Requests temporarily limited";
@@ -18,6 +24,10 @@ export function failureTitle(error: ReadFailure): string {
 export function failureExplanation(error: ReadFailure): string {
   if (liveDataMissing(error))
     return "This site isn’t connected to its live contribution data yet, so there are no results to show. Please check back later.";
+  if (pageLinkInvalid(error))
+    return error.code === "cursor_policy_changed_refetch"
+      ? "Publication controls changed. Start again on the first page to see what’s available."
+      : "This page link has expired. Start again on the first page to get fresh links.";
   if (error.status === 400 || error.status === 414)
     return "This link’s address or filters can’t be used. Check them, or start again from the overview.";
   if (error.status === 404) return "Nothing published matches this link.";

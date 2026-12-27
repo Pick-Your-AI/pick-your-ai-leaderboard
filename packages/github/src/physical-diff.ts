@@ -143,6 +143,10 @@ function numstat(bytes: string): PhysicalFile[] {
   return files;
 }
 
+/** Fixed setup error when the installed Git cannot run with the required isolation options. */
+export const GIT_CAPABILITY_ERROR =
+  "Git fallback requires a Git build that accepts --no-lazy-fetch; check with `git --no-lazy-fetch --version`";
+
 /** Local, bounded read-only fallback: no shell, external diff, textconv, fetch or checkout. */
 export async function readPinnedGitDiff(options: {
   repositoryPath: string;
@@ -178,6 +182,19 @@ export async function readPinnedGitDiff(options: {
     "-c",
     "core.hooksPath=",
   ];
+  // Older Git builds reject --no-lazy-fetch. Check that first, so a missing
+  // capability is not reported as a short-output or buffer failure, and so the
+  // error does not echo repository paths or subprocess output.
+  try {
+    await exec("git", ["--no-lazy-fetch", "--version"], {
+      timeout,
+      maxBuffer: 4096,
+      encoding: "buffer",
+      windowsHide: true,
+    });
+  } catch {
+    throw new Error(GIT_CAPABILITY_ERROR);
+  }
   // A 40-digit prefix is not a full object ID in a SHA-256 repository.
   const repositoryFormat = await exec("git", [...gitArguments, "rev-parse", "--show-object-format=storage"], {
     timeout,

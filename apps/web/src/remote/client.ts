@@ -2,6 +2,7 @@ import { stableJSON } from "@pick-your-ai/metrics";
 import { defaultDisplayTimeZone, isDisplayTimeZone } from "../lib/display-time-zone.ts";
 import { parseCSVExport } from "./csv-export.ts";
 import { maxExportResponseBytes } from "./export-limits.ts";
+import { pageLinkCode } from "./failure.ts";
 import { responseScope, scopeExportVersion, scopeReadVersion, selectionScope } from "./public-scope.ts";
 import { onlyExportKeys, parseExportJSON } from "./export-json.ts";
 import {
@@ -493,7 +494,25 @@ export async function exportPage(
     requestSignal.throwIfAborted();
   }
   if (!response.ok) {
-    discardBody(response);
+    // Even CSV exports use JSON for cursor errors. Only these two codes allow a same-snapshot restart.
+    if (
+      selected.cursor &&
+      response.status === 410 &&
+      !response.redirected &&
+      response.type !== "opaqueredirect" &&
+      /^application\/json(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "")
+    ) {
+      const bytes = await readBytes(response, requestSignal, 4096);
+      let code: unknown;
+      try {
+        code = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.error;
+      } catch {
+        // A malformed error cannot establish that the snapshot is still available.
+      }
+      if (pageLinkCode(code)) throw new ReadFailure(response.status, code);
+    } else {
+      discardBody(response);
+    }
     throw new ReadFailure(response.status, `export_http_${response.status}`);
   }
   const type = format === "json" ? "application/json" : "text/csv";

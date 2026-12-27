@@ -1347,19 +1347,16 @@ export type RankComparisonInput = Pick<
   | "coverage"
 > & { rows: Pick<AggregateRow, "actorId" | "value" | "rank" | "evidence">[] };
 function compatibleScopes(before: RankComparisonInput, after: RankComparisonInput): boolean {
-  if (stableJSON(before.scope) === stableJSON(after.scope)) return true;
   const { from: beforeFrom, to: beforeTo, ...beforeFilters } = before.scope;
   const { from: afterFrom, to: afterTo, ...afterFilters } = after.scope;
-  if (
-    stableJSON(beforeFilters) !== stableJSON(afterFilters) ||
-    !before.scope.period ||
-    before.scope.period === "custom"
-  )
-    return false;
-  // A collection can observe facts after its event-window boundary. Retain that
-  // clock separately; it must cover, rather than equal, the selected window.
-  if (instant(beforeTo) > instant(before.cutoff) || instant(afterTo) > instant(after.cutoff)) return false;
-  if (["month", "quarter", "year"].includes(before.scope.period)) return beforeFrom === afterFrom;
+  if (stableJSON(beforeFilters) !== stableJSON(afterFilters)) return false;
+  // Even identical event windows need independent observation coverage.
+  const beforeEnd = instant(beforeTo);
+  const afterEnd = instant(afterTo);
+  if (beforeEnd > instant(before.cutoff) || afterEnd > instant(after.cutoff)) return false;
+  const sameStart = compareInstants(beforeFrom, afterFrom) === 0;
+  if (!before.scope.period || before.scope.period === "custom") return sameStart && beforeEnd === afterEnd;
+  if (["month", "quarter", "year"].includes(before.scope.period)) return sameStart;
   return true; // Validated rolling/all-time bounds of the same named preset.
 }
 

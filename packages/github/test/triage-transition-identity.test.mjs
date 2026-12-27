@@ -13,6 +13,36 @@ const event = {
   after: "present",
 };
 const reordered = Object.fromEntries(Object.entries(event).reverse());
+test("equal-time triage events use exact IDs even when the spellings collate alike", () => {
+  const added = { ...event, id: "e\u0301" };
+  const removed = {
+    ...event,
+    id: "\u00e9",
+    occurredAt: "2026-10-07T10:00:00.000Z",
+    before: "present",
+    after: "absent",
+  };
+  const later = { ...removed, id: "later", occurredAt: "2026-10-07T10:06:00Z" };
+  const result = groupTriageTransitions([added, removed, later], policy);
+  assert.deepEqual(groupTriageTransitions([later, removed, added], policy), result);
+  const initial = result.sessions.find((session) => session.rawActions === 2);
+  assert.deepEqual(initial.eventIds, [added.id, removed.id]);
+  assert.equal(initial.reversalSuppressed, true);
+  assert.equal(result.sessions.find((session) => session.rawActions === 1).repeatedStateSuppressed, true);
+  assert.equal(result.rawActions, 3);
+  assert.equal(result.qualifiedOutcomes, 0);
+});
+
+test("actor summaries keep distinct IDs in the same order on replay", () => {
+  const events = ["\u00e9", "e\u0301"].map((actorId) => ({ ...event, id: actorId, actorId }));
+  const result = groupTriageTransitions(events, policy);
+  assert.deepEqual(
+    result.actorSummaries.map((summary) => summary.actorId),
+    ["e\u0301", "\u00e9"],
+  );
+  assert.deepEqual(groupTriageTransitions([...events].reverse(), policy), result);
+});
+
 test("equal triage receipts deduplicate after JSON object-member reordering", () => {
   const grouped = groupTriageTransitions([event, reordered], policy);
   assert.equal(grouped.rawActions, 1);

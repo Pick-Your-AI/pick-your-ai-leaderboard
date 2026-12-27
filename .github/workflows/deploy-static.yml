@@ -115,10 +115,11 @@ jobs:
       PREPARE_RUN_ID: ${{ needs.select-build.outputs.prepare_run_id }}
       ARTIFACT_NAME_INPUT: ${{ needs.select-build.outputs.artifact_name }}
       PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
-      GODADDY_HOST: ${{ vars.GODADDY_HOST }}
     steps:
       - name: Validate deployment inputs
         shell: bash
+        env:
+          GODADDY_HOST: ${{ vars.GODADDY_HOST }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "source_sha must be a full 40-char lowercase sha" >&2; exit 1; }
@@ -325,6 +326,7 @@ jobs:
           ARTIFACT_NAME: ${{ steps.resolve.outputs.artifact_name }}
           ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           {
             echo "### Leaderboard static deploy"
@@ -333,17 +335,21 @@ jobs:
             echo "- Artifact: \`${ARTIFACT_NAME:-<unresolved>}\`"
             echo "- URL: $PRODUCTION_URL"
             echo "- Activate: ${ACTIVATE_OUTCOME:-skipped} · Verify: ${VERIFY_OUTCOME:-skipped}"
-            if [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
+            if [ "$JOB_STATUS" = "success" ] && [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
               echo '```'
               ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
               echo '```'
+            else
+              echo "- Host status: skipped (job status: $JOB_STATUS)"
             fi
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Remove SSH key
         if: always()
         shell: bash
-        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config
+        run: |
+          ssh -O exit pyai-leaderboard 2>/dev/null || true
+          rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config ~/.ssh/pyai-leaderboard-*
 
   rollback-static:
     name: rollback static (GoDaddy)
@@ -369,10 +375,11 @@ jobs:
       PREPARE_RUN_ID_INPUT: ${{ inputs.prepare_run_id }}
       ARTIFACT_NAME_INPUT: ${{ inputs.artifact_name }}
       PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
-      GODADDY_HOST: ${{ vars.GODADDY_HOST }}
     steps:
       - name: Validate rollback input
         shell: bash
+        env:
+          GODADDY_HOST: ${{ vars.GODADDY_HOST }}
         run: |
           set -euo pipefail
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || { echo "rollback_to must be a full 40-char lowercase sha" >&2; exit 1; }
@@ -435,20 +442,25 @@ jobs:
         env:
           ACTIVATE_OUTCOME: ${{ steps.activate.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           {
             echo "### Leaderboard static rollback"
             echo "- Target commit: \`$TARGET\`"
             echo "- URL: $PRODUCTION_URL"
             echo "- Activate: ${ACTIVATE_OUTCOME:-skipped} · Verify: ${VERIFY_OUTCOME:-skipped}"
-            if [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
+            if [ "$JOB_STATUS" = "success" ] && [ -f ~/.ssh/pyai_leaderboard_config ] && [ -f ~/.ssh/pyai_leaderboard_key ] && [ -f scripts/deploy/remote-release.sh ]; then
               echo '```'
               ssh pyai-leaderboard 'bash -s' -- status < scripts/deploy/remote-release.sh 2>&1 || true
               echo '```'
+            else
+              echo "- Host status: skipped (job status: $JOB_STATUS)"
             fi
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Remove SSH key
         if: always()
         shell: bash
-        run: rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config
+        run: |
+          ssh -O exit pyai-leaderboard 2>/dev/null || true
+          rm -f ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config ~/.ssh/pyai-leaderboard-*

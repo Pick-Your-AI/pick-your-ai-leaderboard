@@ -32,6 +32,9 @@ Host pyai-leaderboard
   ConnectionAttempts 3
   ServerAliveInterval 15
   ServerAliveCountMax 4
+  ControlMaster auto
+  ControlPath ~/.ssh/pyai-leaderboard-%C
+  ControlPersist 600
 EOF
 chmod 600 ~/.ssh/pyai_leaderboard_key ~/.ssh/pyai_leaderboard_known_hosts ~/.ssh/pyai_leaderboard_config
 
@@ -49,15 +52,13 @@ if ! grep -Fxq "$include_line" ~/.ssh/config; then
 fi
 
 # Fail early (without echoing anything sensitive) if the key or host pin is wrong.
-# The shared host sometimes drops connections from a runner, so retry network failures only.
-for attempt in 1 2 3; do
+# Cap outer attempts to 1 (ConnectionAttempts 3 handles transient TCP handshake drops)
+# to avoid worsening edge/host rate-limits when a runner is blocked.
+for attempt in 1; do
   # Capture stderr to classify the failure; stdout goes straight to the log.
   if { err="$(ssh pyai-leaderboard 'echo "ssh ok: $(whoami)@$(hostname -s)"' 2>&1 >&3)"; } 3>&1; then
     break
   fi
   printf '%s\n' "$err" >&2
-  if [ "$attempt" -eq 3 ] || ! grep -Eqi 'timed out|refused|reset|closed by' <<<"$err"; then
-    exit 255
-  fi
-  sleep 20
+  exit 255
 done

@@ -1,5 +1,7 @@
 # Metric and recognition policy decision
 
+**Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/policies/leaderboard-recognition-policy)
+
 Policy decision: `recognition-governance/v1`, for [LB-01.02 / issue #24](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/24). The prerequisite is the [product journey decision](product-journeys.md). Review and merge of the linked policy PR record acceptance under the project owner's delegated engineering authority. This document defines the product's rules; it supplies no installed-source receipt, runtime role assignment, contributor consent or production activation.
 
 Source admission, voluntary profile/external/editorial choices, suppression and retention follow the [evidence and contributor-rights policy](evidence-contributor-rights.md). This decision adds metric presentation, ranking and correction/version rules while preserving that policy's separation of received requests, public suppression, payload deletion, backup completion and copies outside the service's control.

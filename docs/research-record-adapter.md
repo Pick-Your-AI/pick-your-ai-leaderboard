@@ -48,8 +48,9 @@ complete diff's after SHA must match, and the diff must have distinct pinned
 before/after SHAs.
 
 Each record must identify the same repository and after revision and an actual
-changed path. Its Git blob SHA supplies content-version identity; the adapter
-does not invent a semantic version field in the research documents. Missing,
+changed path. Its Git blob SHA supplies content-version identity. Supply the
+blob and commit IDs in the same Git object format, either 40 or 64 hexadecimal
+digits. The host still has to verify the blob at that path and revision. Missing,
 malformed or conflicting path/blob/provenance bindings fail closed. Repeated
 identical record entries collapse to one candidate. Known generated, imported,
 synthetic, vendor, binary, lock and formatting-only files are excluded. Exclusions

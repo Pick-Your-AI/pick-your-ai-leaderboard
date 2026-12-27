@@ -628,7 +628,13 @@ for (const publicationRace of [false, true]) {
       await expect(page.locator(".api-wall-page")).toContainText("Page 3");
       await expect(provenance(page)).toContainText("wall-1");
       if (publicationRace) api.publishBetweenHealthAndContent();
+      // The previous page stays visible while controls refresh. Wait for this
+      // contributor read before advancing the synthetic publication head.
+      const recheck = page.waitForResponse(
+        (response) => new URL(response.url()).pathname.endsWith("/contributors") && response.status() === 200,
+      );
       await page.getByRole("button", { name: "Recheck controls" }).click();
+      await recheck;
       if (publicationRace) {
         await expect(page.getByRole("alert")).toContainText("wall_publication_changed_during_read");
         await expect(page.locator(".api-wall-table")).toHaveCount(0);
