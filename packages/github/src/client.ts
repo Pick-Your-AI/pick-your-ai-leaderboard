@@ -120,9 +120,72 @@ function minimizeIdentityEmails(
   return changed ? Object.fromEntries(entries) : value;
 }
 
+function stripGraphqlStringsAndComments(query: string): string | null {
+  if (typeof query !== "string") return null;
+  const parts: string[] = [];
+  let start = 0;
+  let i = 0;
+  while (i < query.length) {
+    const char = query[i];
+    if (char === "#") {
+      parts.push(query.slice(start, i), " ");
+      i += 1;
+      while (i < query.length && query[i] !== "\n" && query[i] !== "\r") i += 1;
+      start = i;
+    } else if (query.startsWith('"""', i)) {
+      parts.push(query.slice(start, i), " ");
+      i += 3;
+      let closed = false;
+      while (i < query.length) {
+        // Per GraphQL §2.9.4, only \""" is escaped inside block strings; \\ is not.
+        if (query.startsWith('\\"""', i)) {
+          i += 4;
+          continue;
+        }
+        if (query.startsWith('"""', i)) {
+          i += 3;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) return null;
+      start = i;
+    } else if (char === '"') {
+      parts.push(query.slice(start, i), " ");
+      i += 1;
+      let closed = false;
+      while (i < query.length) {
+        const current = query[i];
+        if (current === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        // Single-line GraphQL strings cannot span line terminators.
+        if (current === "\n" || current === "\r") return null;
+        if (current === "\\") {
+          if (i + 1 >= query.length || query[i + 1] === "\n" || query[i + 1] === "\r") return null;
+          i += 2;
+          continue;
+        }
+        i += 1;
+      }
+      if (!closed) return null;
+      start = i;
+    } else {
+      i += 1;
+    }
+  }
+  if (start === 0) return query;
+  parts.push(query.slice(start));
+  return parts.join("");
+}
+
 function readOnlyQuery(query: string): boolean {
   // Remove GraphQL strings and comments before examining operation tokens.
-  const tokens = query.replace(/"""(?:\\[\s\S]|(?!""")[\s\S])*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, " ");
+  const tokens = stripGraphqlStringsAndComments(query);
+  if (tokens === null) return false;
   return /^\s*(?:query\b|\{)/.test(tokens) && !/\b(?:mutation|subscription)\b/.test(tokens);
 }
 
