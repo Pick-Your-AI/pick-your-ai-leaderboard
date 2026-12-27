@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verifies leaderboard.pickyour.ai after a GoDaddy static release activation.
-# Supports optional Cloudflare Access service tokens (pre-launch) and direct-to-origin
-# verification via --resolve when Access redirects unauthenticated requests.
+# Routes all requests exclusively through Cloudflare (supporting optional Cloudflare Access
+# service tokens pre-launch) and avoids direct-to-origin or attack-like 404/dotfile probes.
 #
 # Usage: verify-live.sh <expected-sha> [base-url]
 # Exits non-zero (and prints why) unless every check passes.
@@ -20,8 +20,7 @@ if ! [[ "$BASE" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
 fi
 HOST="${BASE#https://}"
 HOST="${HOST%%:*}"
-ORIGIN_IP="${GODADDY_HOST:-}"
-ATTEMPTS="${VERIFY_ATTEMPTS:-12}"
+ATTEMPTS="${VERIFY_ATTEMPTS:-3}"
 SLEEP="${VERIFY_SLEEP:-5}"
 UA="pickyour-leaderboard-verify/1.0 (+https://github.com/Pick-Your-AI/pick-your-ai-leaderboard)"
 fail=0
@@ -37,11 +36,10 @@ elif [ -n "${CF_ACCESS_CLIENT_ID:-}" ] || [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ];
   exit 1
 fi
 
-extra_resolve=()
 c() {
   curl -sS --proto '=https' --tlsv1.2 -A "$UA" \
     -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
-    "${access_headers[@]}" "${extra_resolve[@]}" "$@"
+    "${access_headers[@]}" "$@"
 }
 # Extract only the final HTTP response header block (ignoring 1xx responses like 103 Early Hints)
 # and normalize CRLF to LF.
@@ -65,11 +63,8 @@ probe_loc="${probe#* }"
 if [ "$probe_code" = "302" ] && [[ "$probe_loc" == *".cloudflareaccess.com/"* ]]; then
   if [ "${#access_headers[@]}" -gt 0 ]; then
     bad "Cloudflare Access redirected despite service token headers (check Service Auth policy)"
-  elif [ -n "$ORIGIN_IP" ]; then
-    ok "Cloudflare Access gate active at edge (302 -> cloudflareaccess.com); verifying origin directly via $ORIGIN_IP"
-    extra_resolve=(--connect-to "$HOST:443:$ORIGIN_IP:443")
   else
-    bad "Cloudflare Access redirected to login and neither service token nor GODADDY_HOST was set"
+    bad "Cloudflare Access redirected to login and no service token was set"
   fi
 fi
 
@@ -94,8 +89,14 @@ PY
     fi
   fi
   [ "$live" = "$SHA" ] && break
+  if [ "$vcode" = "403" ] || [ "$vcode" = "429" ] || [ "$vcode" = "521" ]; then
+    echo "  ..   attempt $i received HTTP $vcode; stopping retries to avoid worsening edge/firewall block"
+    break
+  fi
   echo "  ..   attempt $i: live commit '${live:-<none>}' (HTTP ${vcode:-000}), waiting ${SLEEP}s"
-  sleep "$SLEEP"
+  if [ "$i" -lt "$ATTEMPTS" ]; then
+    sleep "$SLEEP"
+  fi
 done
 [ "$live" = "$SHA" ] && ok "version.json commit = $SHA" || bad "version.json commit '${live:-<none>}' != $SHA"
 grep -qi '^cache-control:.*no-cache' <<<"$vhdr" && ok "/version.json Cache-Control no-cache" || bad "/version.json missing Cache-Control no-cache"
@@ -197,84 +198,14 @@ for route in /leaderboards/pr_opened /contributors /contributions/example /activ
   fi
 done
 
-# 6. Missing assets and paths with file extensions return real 404 and are NOT cached immutable.
-for missing in "/assets/does-not-exist-$SHA.js" "/does-not-exist-$SHA.json"; do
-  if raw_mh="$(c -o /dev/null -D - --max-time 15 "$BASE$missing")"; then
-    mh="$(printf '%s\n' "$raw_mh" | final_headers)"
-    mcode="$(printf '%s\n' "$mh" | http_status)"
-  else
-    mh=""
-    mcode="000"
-  fi
-  [ "$mcode" = "404" ] && ok "missing static path $missing -> 404" || bad "missing static path $missing -> $mcode (expected 404)"
-  if grep -qi '^cache-control:.*immutable' <<<"$mh"; then
-    bad "missing static path $missing unexpectedly served immutable Cache-Control"
-  fi
-done
-
-# 7. Dotfiles blocked (403/404) and /.well-known preserved (404 when absent, never 403 or 200 SPA).
-if ! htcode="$(c -o /dev/null -w '%{http_code}' --max-time 15 "$BASE/.htaccess")"; then
-  htcode="000"
-fi
-if [ "$htcode" = "403" ] || [ "$htcode" = "404" ]; then
-  ok "dotfile /.htaccess blocked ($htcode)"
-else
-  bad "dotfile /.htaccess returned $htcode (expected 403/404)"
-fi
-
-rm -f "$TMPDIR_VERIFY/wk"
-if ! wk="$(c -o "$TMPDIR_VERIFY/wk" -w '%{http_code}' --max-time 15 "$BASE/.well-known/pyai-nonexistent")"; then
-  wk="000"
-fi
-if [ "$wk" = "404" ] && ! grep -q 'id="root"' "$TMPDIR_VERIFY/wk" 2>/dev/null; then
-  ok "/.well-known preserved and not rewritten to SPA (404)"
-else
-  bad "/.well-known returned $wk (expected 404 non-SPA; 403 would break AutoSSL)"
-fi
-
-# 8. Backend routes (/api/*, /controls/*, /webhooks/*) must never serve SPA HTML;
-# directly against GoDaddy origin they must return 404 (case-insensitively).
-for backend in /api/v1/health /API/v1/health /controls/auth/login /webhooks/github; do
-  rm -f "$TMPDIR_VERIFY/backend"
-  if ! bcode="$(c -o "$TMPDIR_VERIFY/backend" -w '%{http_code}' --max-time 15 "$BASE$backend")"; then
-    bcode="000"
-  fi
-  if ! [[ "$bcode" =~ ^[1-5][0-9]{2}$ ]]; then
-    bad "backend path $backend request failed (HTTP $bcode)"
-  elif grep -q 'id="root"' "$TMPDIR_VERIFY/backend" 2>/dev/null; then
-    bad "backend path $backend served SPA HTML ($bcode)"
-  else
-    ok "backend path $backend did not serve SPA HTML ($bcode)"
-  fi
-  if [ -n "$ORIGIN_IP" ]; then
-    rm -f "$TMPDIR_VERIFY/origin-backend"
-    if ! ocode="$(curl -sS -o "$TMPDIR_VERIFY/origin-backend" -w '%{http_code}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 --connect-to "$HOST:443:$ORIGIN_IP:443" "$BASE$backend")"; then
-      ocode="000"
-    fi
-    if [ "$ocode" = "404" ] && ! grep -q 'id="root"' "$TMPDIR_VERIFY/origin-backend" 2>/dev/null; then
-      ok "origin $backend -> 404"
-    else
-      bad "origin $backend -> $ocode (expected 404)"
-    fi
-  fi
-done
-
-# 9. Canonical redirects: HTTP -> HTTPS and www.leaderboard -> leaderboard.
-http_resolve=()
-if [ "${#extra_resolve[@]}" -gt 0 ] && [ -n "$ORIGIN_IP" ]; then
-  http_resolve=(--connect-to "$HOST:80:$ORIGIN_IP:80")
-fi
-if ! loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 "${http_resolve[@]}" "http://$HOST/leaderboards")"; then
+# 6. Canonical redirects through Cloudflare: HTTP -> HTTPS (and www -> canonical when VERIFY_WWW=1).
+# Deny rules (.htaccess, expected-404s, backend paths) are verified offline against Apache in CI.
+if ! loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 "http://$HOST/leaderboards")"; then
   loc="000 "
 fi
 [[ "$loc" == 30[18]\ https://$HOST/leaderboards ]] && ok "http -> https ($loc)" || bad "http redirect: $loc"
 
-if [ -n "$ORIGIN_IP" ]; then
-  if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -A "$UA" --max-time 15 --connect-to "www.$HOST:80:$ORIGIN_IP:80" "http://www.$HOST/leaderboards?x=1")"; then
-    www_loc="000 "
-  fi
-  [[ "$www_loc" == "301 https://$HOST/leaderboards?x=1" ]] && ok "www -> canonical on origin ($www_loc)" || bad "www redirect on origin: $www_loc"
-elif [ "${VERIFY_WWW:-0}" = "1" ]; then
+if [ "${VERIFY_WWW:-0}" = "1" ]; then
   if ! www_loc="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --proto '=https' --tlsv1.2 -A "$UA" --max-time 15 "https://www.$HOST/leaderboards?x=1")"; then
     www_loc="000 "
   fi
