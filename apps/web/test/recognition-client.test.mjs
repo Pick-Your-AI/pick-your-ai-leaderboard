@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { selection, request, ReadFailure } from "../src/remote/client.ts";
-import { achievements, cardHref, recognitionParameters, spotlights } from "../src/remote/recognition-client.ts";
+import {
+  achievements,
+  cardHref,
+  cardImageHref,
+  milestoneParameters,
+  recognitionParameters,
+  spotlights,
+} from "../src/remote/recognition-client.ts";
 const at = "2026-10-17T12:00:00.000Z";
 const historyStart = "2026-10-01T00:00:00.000Z";
 const completeCoverage = () => ({
@@ -320,4 +327,162 @@ test("period awards need selected-period coverage without requiring organization
   const result = achievements(value, period, "alice");
   assert.equal(result.achievements.length, 1);
   assert.equal(result.achievements[0].occurredAt, "2026-10-17T11:00:00.000Z");
+});
+
+const invalidRecognition = (error) =>
+  error instanceof ReadFailure && error.status === 502 && error.code === "invalid_recognition_response";
+
+test("recognition URL builders and parsers reject dot-segment identifiers", () => {
+  const unpinned = { ...selected, snapshot: null };
+  for (const dot of [".", ".."]) {
+    assert.throws(
+      () => cardHref("https://example.test/api/v1", selected, "public-1", dot, "pr_opened"),
+      invalidRecognition,
+      `cardHref actorId=${dot}`,
+    );
+    assert.throws(
+      () => cardImageHref("https://example.test/api/v1", selected, "public-1", dot, "pr_opened"),
+      invalidRecognition,
+      `cardImageHref actorId=${dot}`,
+    );
+    assert.throws(
+      () => cardHref("https://example.test/api/v1", selected, "public-1", "alice", dot),
+      invalidRecognition,
+      `cardHref metricId=${dot}`,
+    );
+    assert.throws(
+      () => cardImageHref("https://example.test/api/v1", selected, "public-1", "alice", dot),
+      invalidRecognition,
+      `cardImageHref metricId=${dot}`,
+    );
+    assert.throws(
+      () => cardHref("https://example.test/api/v1", unpinned, dot, "alice", "pr_opened"),
+      invalidRecognition,
+      `cardHref snapshotId=${dot}`,
+    );
+    assert.throws(
+      () => cardImageHref("https://example.test/api/v1", unpinned, dot, "alice", "pr_opened"),
+      invalidRecognition,
+      `cardImageHref snapshotId=${dot}`,
+    );
+    assert.throws(
+      () => recognitionParameters(unpinned, dot),
+      invalidRecognition,
+      `recognitionParameters snapshotId=${dot}`,
+    );
+    assert.throws(
+      () => milestoneParameters({ ...selected, category: dot }, "public-1"),
+      invalidRecognition,
+      `milestoneParameters category=${dot}`,
+    );
+
+    const dotActor = fixture();
+    dotActor.actorId = dot;
+    assert.throws(() => achievements(dotActor, selected, dot), invalidRecognition, `achievements actorId=${dot}`);
+
+    const emptyDotActor = fixture();
+    emptyDotActor.actorId = dot;
+    emptyDotActor.achievements = [];
+    emptyDotActor.coverage = [];
+    assert.throws(
+      () => achievements(emptyDotActor, selected, dot),
+      invalidRecognition,
+      `empty achievements actorId=${dot}`,
+    );
+
+    const dotSnapshot = fixture();
+    dotSnapshot.snapshotId = dot;
+    assert.throws(
+      () => achievements(dotSnapshot, unpinned, "alice"),
+      invalidRecognition,
+      `achievements snapshotId=${dot}`,
+    );
+
+    const dotHeadSnapshot = fixture();
+    dotHeadSnapshot.head.snapshotId = dot;
+    assert.throws(
+      () => achievements(dotHeadSnapshot, selected, "alice"),
+      invalidRecognition,
+      `achievements head.snapshotId=${dot}`,
+    );
+
+    const dotEvidence = fixture();
+    dotEvidence.achievements[0].evidenceIds = [dot];
+    assert.throws(
+      () => achievements(dotEvidence, selected, "alice"),
+      invalidRecognition,
+      `achievements evidenceId=${dot}`,
+    );
+
+    for (const field of ["id", "actorId", "claimId"]) {
+      const value = {
+        ruleVersion: "reviewed-opt-in/v1",
+        ordering: "round-robin-category-oldest-selection-first",
+        spotlights: [
+          {
+            id: "nomination-1",
+            actorId: "alice",
+            claimId: "claim-1",
+            ruleVersion: "reviewed-opt-in/v1",
+            sourceUrl: "https://github.com/synthetic/example/issues/1",
+            category: "governance",
+            selectionExplanation: "Public explanation",
+            selectedAt: at,
+            bio: null,
+          },
+        ],
+      };
+      value.spotlights[0][field] = dot;
+      assert.throws(() => spotlights(value), invalidRecognition, `spotlights ${field}=${dot}`);
+    }
+  }
+});
+
+test("recognition URL builders and parsers preserve valid dotted identifiers", () => {
+  const dottedSelection = { ...selected, snapshot: "v1.2", category: "cat.v1" };
+  const cardUrl = new URL(cardHref("https://example.test/api/v1", dottedSelection, "v1.2", "user.name", "pr.merged"));
+  assert.equal(cardUrl.pathname, "/api/v1/cards/user.name");
+  assert.equal(cardUrl.searchParams.get("snapshot"), "v1.2");
+  assert.equal(cardUrl.searchParams.get("metric"), "pr.merged");
+
+  const imageUrl = new URL(
+    cardImageHref("https://example.test/api/v1", dottedSelection, "v1.2", "user.name", "pr.merged"),
+  );
+  assert.equal(imageUrl.pathname, "/api/v1/cards/user.name/image");
+  assert.equal(imageUrl.searchParams.get("snapshot"), "v1.2");
+  assert.equal(imageUrl.searchParams.get("metric"), "pr.merged");
+
+  const milestoneParams = milestoneParameters(dottedSelection, "v1.2");
+  assert.equal(milestoneParams.get("snapshot"), "v1.2");
+  assert.equal(milestoneParams.get("category"), "cat.v1");
+
+  const dottedAchievements = fixture();
+  dottedAchievements.snapshotId = "v1.2";
+  dottedAchievements.head.snapshotId = "v1.2";
+  dottedAchievements.actorId = "user.name";
+  dottedAchievements.achievements[0].evidenceIds = ["ev.1"];
+  const parsedAchievements = achievements(dottedAchievements, { ...selected, snapshot: "v1.2" }, "user.name");
+  assert.equal(parsedAchievements.snapshotId, "v1.2");
+  assert.deepEqual(parsedAchievements.achievements[0].evidenceIds, ["ev.1"]);
+
+  const parsedSpotlights = spotlights({
+    ruleVersion: "reviewed-opt-in/v1",
+    ordering: "round-robin-category-oldest-selection-first",
+    spotlights: [
+      {
+        id: "nom.1",
+        actorId: "user.name",
+        claimId: "claim.v1.2",
+        ruleVersion: "reviewed-opt-in/v1",
+        sourceUrl: "https://github.com/synthetic/example/issues/1",
+        category: "governance",
+        selectionExplanation: "Public explanation",
+        selectedAt: at,
+        bio: null,
+      },
+    ],
+  });
+  assert.equal(parsedSpotlights[0].id, "nom.1");
+  assert.equal(parsedSpotlights[0].actorId, "user.name");
+  assert.equal(parsedSpotlights[0].claimId, "claim.v1.2");
 });
