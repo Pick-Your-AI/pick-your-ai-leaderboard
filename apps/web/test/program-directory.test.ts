@@ -63,8 +63,11 @@ test("deployed display metadata retains the five reviewed Project identities and
         .map((field: { name: string }) => field.name),
     );
   }
-  assert.deepEqual(directory.programs[0]!.repositoryIds, directory.programs[1]!.repositoryIds);
-  assert.equal(directory.repositories.length, 4);
+  assert.deepEqual(directory.programs[0]!.repositoryIds, ["1421934086"]);
+  assert.deepEqual(directory.programs[1]!.repositoryIds, ["1437739257", "1421934086"]);
+  assert.equal(directory.repositories.length, 5);
+  assert.equal(directory.repositories.find((repo) => repo.id === "1422238606")?.name, "pick-your-ai-website");
+  assert.equal(directory.repositories.find((repo) => repo.id === "1437739257")?.name, "pick-your-ai-market-research");
   assert.match(directory.sourceUrl, /\/blob\/699550ee6030f2c53ac174d779319cde264f5f1f\/planning\//);
   assert.equal("issue_pr_observation_window" in directory, false);
 });
