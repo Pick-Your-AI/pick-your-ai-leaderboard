@@ -280,7 +280,8 @@ export async function readTypedIssueHistory(options: {
       typeof detail.status !== "string"
     )
       throw new Error("project_history_scope_unverified");
-    result.push({ ...record, event: { ...detail, __typename: "ProjectV2ItemStatusChangedEvent" } });
+    const { __typename: verifiedTypename, ...rest } = detail;
+    result.push({ ...record, event: { ...rest, __typename: verifiedTypename } });
   }
   return result;
 }

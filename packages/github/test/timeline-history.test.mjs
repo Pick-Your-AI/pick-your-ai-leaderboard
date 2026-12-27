@@ -307,6 +307,82 @@ test("project_history hydration queries __typename and rejects mismatched __type
     /node\(id:\$id\)\s*\{\s*__typename\s+\.\.\.\s*on ProjectV2ItemStatusChangedEvent\s*\{/,
   );
 
+  const graphqlActor = {
+    __typename: actor.__typename,
+    login: actor.login,
+    id: actor.id,
+    databaseId: actor.databaseId,
+  };
+  const prePrDetail = {
+    id: valid.id,
+    createdAt: valid.createdAt,
+    wasAutomated: valid.wasAutomated,
+    actor: graphqlActor,
+    previousStatus: "Todo",
+    status: "Done",
+    project: { id: "PVT_allowed", public: true },
+  };
+  const prePrRecord = {
+    event: { ...prePrDetail, __typename: "ProjectV2ItemStatusChangedEvent" },
+    subject,
+  };
+  const prePrDigest = typedHistoryRevision(prePrRecord);
+  const scanEvent = {
+    __typename: "ProjectV2ItemStatusChangedEvent",
+    id: valid.id,
+    createdAt: valid.createdAt,
+    wasAutomated: valid.wasAutomated,
+    actor: graphqlActor,
+    project: { id: "PVT_allowed", public: true },
+  };
+  for (const cached of [false, true]) {
+    const digestFixture = projectHistoryClient([scanEvent], {
+      cached,
+      detail: () => ({ __typename: "ProjectV2ItemStatusChangedEvent", ...prePrDetail }),
+    });
+    const [digestRecord] = await readTypedIssueHistory({
+      ...options(digestFixture.client, "project_history"),
+      subjectId: subject.id,
+    });
+    assert.deepEqual(Object.keys(digestRecord.event), [
+      "id",
+      "createdAt",
+      "wasAutomated",
+      "actor",
+      "previousStatus",
+      "status",
+      "project",
+      "__typename",
+    ]);
+    assert.equal(JSON.stringify(digestRecord), JSON.stringify(prePrRecord));
+    assert.equal(typedHistoryRevision(digestRecord), prePrDigest);
+    const normalize = createGithubEvidenceNormalizer({
+      client: syntheticRepositoryClient(repository.id, digestFixture.client),
+      source: "synthetic",
+      allowedRepositoryIds: [repository.id],
+      isSynthetic: true,
+    });
+    const normalized = await normalize({
+      repository,
+      family: "project_history",
+      factKey: "synthetic",
+      observedAt: "2026-10-02T00:00:00Z",
+      policyVersion: "synthetic/v1",
+      fact: {
+        subjectId: valid.id,
+        historySubjectId: subject.id,
+        sourceRevision: prePrDigest,
+        sourceUrl: subject.url,
+        evidence: "observed_transition",
+        actorId: String(actor.databaseId),
+        occurredAt: valid.createdAt,
+        state: "present",
+      },
+    });
+    assert.equal(normalized.facts.length, 1);
+    assert.equal(normalized.facts[0].state, "observed");
+  }
+
   for (const matchingActor of [null, { __typename: "Mannequin", login: "synthetic-mannequin" }]) {
     const eventWithActor = projectEvent({ actor: matchingActor });
     const fixture = projectHistoryClient([eventWithActor], { cached: true });
@@ -462,12 +538,30 @@ test("normalization independently rejects poisoned cached project_history events
 });
 
 test("fresh scanGraphql rejects blank event ids before persisting a checkpoint", async () => {
-  for (const [family, badEvent] of [
-    ["relationships", { ...baseEvent, id: "   " }],
-    ["project_history", projectEvent({ id: "   " })],
-  ]) {
-    const checkpoints = syntheticCheckpointStore();
-    const client = new GithubReadClient({
+  const trackedCheckpointStore = () => {
+    const base = syntheticCheckpointStore();
+    const saved = [];
+    return {
+      saved,
+      load: (key) => base.load(key),
+      save: async (key, value) => {
+        saved.push({ scope: "root", key, value: structuredClone(value) });
+        return base.save(key, value);
+      },
+      forRepository(repositoryId) {
+        const scoped = base.forRepository(repositoryId);
+        return {
+          ...scoped,
+          save: async (key, value) => {
+            saved.push({ scope: repositoryId, key, value: structuredClone(value) });
+            return scoped.save(key, value);
+          },
+        };
+      },
+    };
+  };
+  const makeClient = (checkpoints, event) =>
+    new GithubReadClient({
       apiOrigin: "https://api.synthetic.invalid",
       token: async () => "synthetic-token",
       checkpoints,
@@ -475,22 +569,63 @@ test("fresh scanGraphql rejects blank event ids before persisting a checkpoint",
         const { query } = JSON.parse(request.body);
         const data = query.includes("... on ProjectV2 {")
           ? { node: { id: "PVT_allowed", public: true } }
-          : {
-              repository: {
-                databaseId: repository.id,
-                isPrivate: false,
-                issue: {
-                  ...subject,
-                  timelineItems: { nodes: [badEvent], pageInfo: { hasNextPage: false, endCursor: null } },
+          : query.includes("... on ProjectV2ItemStatusChangedEvent {") && query.includes("node(id:$id)")
+            ? {
+                node: {
+                  __typename: "ProjectV2ItemStatusChangedEvent",
+                  id: event.id,
+                  createdAt: event.createdAt,
+                  wasAutomated: event.wasAutomated,
+                  actor: event.actor,
+                  previousStatus: "Todo",
+                  status: "Done",
+                  project: event.project,
                 },
-              },
-            };
+              }
+            : {
+                repository: {
+                  databaseId: repository.id,
+                  isPrivate: false,
+                  issue: {
+                    ...subject,
+                    timelineItems: { nodes: [event], pageInfo: { hasNextPage: false, endCursor: null } },
+                  },
+                },
+              };
         return new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
       },
     });
+
+  for (const [family, validEvent, badEvent] of [
+    ["relationships", baseEvent, { ...baseEvent, id: "   " }],
+    ["project_history", projectEvent(), projectEvent({ id: "   " })],
+  ]) {
+    // Positive control: a valid scan persists a hashed scan checkpoint entry under repository scope.
+    const validCheckpoints = trackedCheckpointStore();
+    const validClient = makeClient(validCheckpoints, validEvent);
+    const records = await readTypedIssueHistory({
+      client: validClient.forRepository(repository.id),
+      source: "synthetic",
+      repository,
+      number: 1,
+      subjectId: subject.id,
+      family,
+      scanId: `valid-id-${family}`,
+    });
+    assert.equal(records.length, 1);
+    assert.equal(validCheckpoints.saved.length, 1);
+    assert.equal(validCheckpoints.saved[0].scope, repository.id);
+    assert.match(validCheckpoints.saved[0].key, /^scan:[0-9a-f]{64}$/);
+    const persisted = await validCheckpoints.forRepository(repository.id).load(validCheckpoints.saved[0].key);
+    assert.equal(persisted?.complete, true);
+    assert.equal(persisted?.items?.length, 1);
+
+    // Negative case: a blank event id rejects before any checkpoint entry is persisted.
+    const badCheckpoints = trackedCheckpointStore();
+    const badClient = makeClient(badCheckpoints, badEvent);
     await assert.rejects(
       readTypedIssueHistory({
-        client: client.forRepository(repository.id),
+        client: badClient.forRepository(repository.id),
         source: "synthetic",
         repository,
         number: 1,
@@ -500,8 +635,6 @@ test("fresh scanGraphql rejects blank event ids before persisting a checkpoint",
       }),
       /typed_history_event_unverified/,
     );
-    const key = `typed-history:subject-v2:${repository.id}:${family}:1:blank-id-${family}`;
-    assert.equal(await checkpoints.forRepository(repository.id).load(key), undefined);
-    assert.equal(await checkpoints.load(key), undefined);
+    assert.deepEqual(badCheckpoints.saved, []);
   }
 });
