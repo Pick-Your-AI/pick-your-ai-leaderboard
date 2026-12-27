@@ -1,6 +1,7 @@
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -9,6 +10,13 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github/workflows/runtime-ci.yml"
 SHARD_SCRIPT = ROOT / "scripts/run-test-shard.mjs"
 PACKAGE_JSON = ROOT / "package.json"
+
+# The README promises that these checks need only Python. The two tests that call fs.globSync
+# (Node 22 or newer) are skipped without it; the preflight job runs them on Node 24.
+HAS_GLOB_SYNC = shutil.which("node") is not None and subprocess.run(
+    ["node", "-e", "require('node:fs').globSync.length"], capture_output=True, check=False
+).returncode == 0
+needs_glob_sync = unittest.skipUnless(HAS_GLOB_SYNC, "needs Node 22 or newer")
 
 
 def _expand_braces(pattern: str) -> list[str]:
@@ -40,6 +48,7 @@ class RuntimeCiShardingTests(unittest.TestCase):
                 f"Unpinned action reference in runtime-ci.yml: {ref}",
             )
 
+    @needs_glob_sync
     def test_shard_script_partitions_all_tests_disjointly_and_spreads_postgres_storage_tests(self):
         shards = []
         for shard in range(1, 5):
@@ -97,6 +106,7 @@ class RuntimeCiShardingTests(unittest.TestCase):
         self.assertIn("needs.test.result", checks_body)
         self.assertIn("!= \"success\"", checks_body)
 
+    @needs_glob_sync
     def test_package_json_test_patterns_match_shard_script(self):
         pkg = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
         tokens = shlex.split(pkg["scripts"]["test"])
