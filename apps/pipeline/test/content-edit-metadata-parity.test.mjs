@@ -79,6 +79,12 @@ test("private ingestion canonical bytes match the frozen reader for native synth
     }),
   ];
   specimens[1].includesCreatedEdit = false;
+  // A leading dot is a real name, such as an organization's .github repository.
+  for (const name of [".github", "r".repeat(256 - "Synthetic/".length)]) {
+    const value = metadata();
+    value.parent.url = `https://github.com/Synthetic/${name}/issues/11`;
+    specimens.push(value);
+  }
   for (const value of specimens) {
     const expected = parseGithubContentEditMetadata(value);
     const actual = parseContentEditMetadata(value);
@@ -111,6 +117,11 @@ test("both metadata boundaries reject raw content, malformed native identity and
     ["wrong route kind", (x) => (x.parent.kind = "pull_request")],
     ["wrong parent number", (x) => (x.parent.number = 12)],
     ["noncanonical parent URL", (x) => (x.parent.url += "?body=synthetic")],
+    ...["../ContentEdits", "./ContentEdits", "Synthetic/..", "Synthetic/."].map((slug) => [
+      "dot segment repository " + slug,
+      (x) => (x.parent.url = `https://github.com/${slug}/issues/11`),
+    ]),
+    ["overlong repository", (x) => (x.parent.url = `https://github.com/Synthetic/${"r".repeat(247)}/issues/11`)],
     ["unsafe native identity", (x) => (x.parent.id = "native identity with spaces")],
     ["overlong native identity", (x) => (x.history.records[0].id = "X".repeat(257))],
     [

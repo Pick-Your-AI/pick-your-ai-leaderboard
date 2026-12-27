@@ -109,6 +109,16 @@ const identifier = (value: unknown): string => {
     return fail("invalid_identity");
   return value;
 };
+const repositorySlug = (value: unknown): string => {
+  if (
+    typeof value !== "string" ||
+    value.length > 256 ||
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) ||
+    value.split("/").some((part) => part === "." || part === "..")
+  )
+    return fail("invalid_repository");
+  return value;
+};
 const typename = (value: unknown): string => {
   if (typeof value !== "string" || !/^[_A-Za-z][_0-9A-Za-z]{0,127}$/.test(value)) return fail("invalid_actor");
   return value;
@@ -194,6 +204,7 @@ export function parseGithubContentEditParent(value: unknown, repository?: Reposi
     (repository !== undefined && match[1] !== repository.slug)
   )
     return fail("parent_unverified");
+  repositorySlug(match[1]);
   return { kind: entry.kind, id: identifier(entry.id), number, url: entry.url };
 }
 
@@ -254,14 +265,7 @@ export function parseGithubContentEditMetadata(value: unknown): ContentEditMetad
 
 function capture(options: ContentEditReadOptions): Captured {
   const { client, source, repository: requested, scanId, assertAuthorized } = options;
-  const repository = { id: integer(requested.id, 1, Number.MAX_SAFE_INTEGER), slug: requested.slug };
-  if (
-    typeof repository.slug !== "string" ||
-    repository.slug.length > 256 ||
-    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository.slug) ||
-    repository.slug.split("/").some((part) => part === "." || part === "..")
-  )
-    return fail("invalid_repository");
+  const repository = { id: integer(requested.id, 1, Number.MAX_SAFE_INTEGER), slug: repositorySlug(requested.slug) };
   identifier(source);
   identifier(scanId);
   if (assertAuthorized !== undefined && typeof assertAuthorized !== "function") return fail("invalid_input");

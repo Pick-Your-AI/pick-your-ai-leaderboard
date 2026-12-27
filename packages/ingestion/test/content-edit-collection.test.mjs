@@ -294,6 +294,16 @@ test("malformed metadata cannot commit any item of a page or advance its previou
         x.sourceRevision = syntheticRevision(x.contentEditMetadata, "synthetic-long-parent");
       },
     ],
+    [
+      "native parent repository exceeds the slug limit",
+      (x) => {
+        x.sourceUrl = `https://github.com/Synthetic/${"r".repeat(247)}/pull/12`;
+        x.contentEditMetadata.parent.url = x.sourceUrl;
+        // syntheticRevision() parses first and would refuse this name before the store sees it.
+        const digest = createHash("sha256").update(JSON.stringify(x.contentEditMetadata)).digest("hex");
+        x.sourceRevision = x.sourceRevision.replace(/:[a-f0-9]{64}/, ":" + digest);
+      },
+    ],
     ["parent URL", (x) => (x.sourceUrl = "https://github.com/Synthetic/Other/issues/11")],
     ["wrong native parent kind", (x) => (x.contentEditMetadata.parent.kind = "issue")],
     ["snapshot actor", (x) => (x.actorId = "SYNTHETIC_INVENTED_ACTOR")],
