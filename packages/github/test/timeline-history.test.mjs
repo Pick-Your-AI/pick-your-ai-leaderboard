@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { syntheticRepositoryClient } from "./synthetic-client.mjs";
-import { readTypedIssueHistory, typedHistoryRevision, createGithubEvidenceNormalizer } from "../dist/index.js";
+import { syntheticCheckpointStore, syntheticRepositoryClient } from "./synthetic-client.mjs";
+import {
+  GithubReadClient,
+  readTypedIssueHistory,
+  typedHistoryRevision,
+  createGithubEvidenceNormalizer,
+} from "../dist/index.js";
 const repository = { id: 2, slug: "synthetic-owner/repository", allowedProjectIds: ["PVT_allowed"] };
 const subject = { id: "I_synthetic", url: `https://github.com/${repository.slug}/issues/1` };
 const actor = { id: "U_synthetic", __typename: "User", databaseId: 3, login: "synthetic" };
@@ -150,4 +155,353 @@ test("Project status values are hydrated only after explicit public Project appr
   });
   assert.equal(automatedOutput.facts.length, 0);
   assert.match(automatedOutput.reasons[0], /not_human_credit/);
+});
+
+const projectEvent = (fields = {}) => ({
+  id: "E_project",
+  __typename: "ProjectV2ItemStatusChangedEvent",
+  wasAutomated: false,
+  actor,
+  createdAt: baseEvent.createdAt,
+  project: { id: "PVT_allowed", public: true },
+  ...fields,
+});
+
+const projectHistoryClient = (
+  events,
+  { cached = false, detail = (event) => ({ ...event, previousStatus: "Todo", status: "Done" }) } = {},
+) => {
+  const hydrationQueries = [];
+  const client = {
+    scanGraphql: async (scan) =>
+      cached
+        ? events.map((value) => ({ event: structuredClone(value), subject: { ...subject } }))
+        : scan.select({
+            repository: {
+              databaseId: 2,
+              isPrivate: false,
+              issue: {
+                ...subject,
+                timelineItems: {
+                  nodes: structuredClone(events),
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          }).nodes,
+    graphql: async (_source, query, variables) => {
+      if (query.includes("... on ProjectV2 {")) return { node: { id: "PVT_allowed", public: true } };
+      hydrationQueries.push(query);
+      const matched = events.find((value) => value && typeof value === "object" && value.id === variables?.id);
+      return { node: detail(matched ? structuredClone(matched) : null) };
+    },
+  };
+  return { client, hydrationQueries };
+};
+
+test("project_history rejects unsupported or missing __typename on fresh and cached pages without hydrating", async (t) => {
+  for (const type of [
+    "CrossReferencedEvent",
+    "ParentIssueAddedEvent",
+    "NotAProjectEvent",
+    "constructor",
+    "",
+    null,
+    undefined,
+  ]) {
+    await t.test(String(type), async () => {
+      for (const cached of [false, true]) {
+        const { client, hydrationQueries } = projectHistoryClient([projectEvent({ __typename: type })], { cached });
+        await assert.rejects(
+          readTypedIssueHistory({ ...options(client, "project_history"), subjectId: subject.id }),
+          /typed_history_event_unverified/,
+        );
+        assert.equal(hydrationQueries.length, 0);
+      }
+    });
+  }
+});
+
+test("project_history applies the same event and project shape checks to fresh and cached pages", async (t) => {
+  const malformedEvents = [
+    ["null event", null],
+    ["array event", []],
+    ["missing event id", projectEvent({ id: undefined })],
+    ["numeric event id", projectEvent({ id: 17 })],
+    ["empty event id", projectEvent({ id: "" })],
+    ["blank space event id", projectEvent({ id: "   " })],
+    ["blank tab event id", projectEvent({ id: " \t" })],
+    ["missing createdAt", projectEvent({ createdAt: undefined })],
+    ["numeric createdAt", projectEvent({ createdAt: 17 })],
+    ["missing wasAutomated", projectEvent({ wasAutomated: undefined })],
+    ["string wasAutomated", projectEvent({ wasAutomated: "false" })],
+    ["null wasAutomated", projectEvent({ wasAutomated: null })],
+    ["missing actor", projectEvent({ actor: undefined })],
+    ["string actor", projectEvent({ actor: "synthetic" })],
+    ["array actor", projectEvent({ actor: [] })],
+    ["actor missing __typename", projectEvent({ actor: { login: "synthetic" } })],
+    ["actor blank __typename", projectEvent({ actor: { __typename: "  ", login: "synthetic" } })],
+    ["actor non-positive databaseId", projectEvent({ actor: { ...actor, databaseId: 0 } })],
+    ["actor unexpected key", projectEvent({ actor: { ...actor, type: "Bot" } })],
+    ["array project.id", projectEvent({ project: { id: ["PVT_allowed"], public: true } })],
+    ["numeric project.id", projectEvent({ project: { id: 123, public: true } })],
+    ["empty project.id", projectEvent({ project: { id: "", public: true } })],
+    ["blank project.id", projectEvent({ project: { id: " \t", public: true } })],
+    ["non-boolean project.public", projectEvent({ project: { id: "PVT_allowed", public: "true" } })],
+    ["missing project", projectEvent({ project: undefined })],
+    ["string project", projectEvent({ project: "PVT_allowed" })],
+    ["array project", projectEvent({ project: [] })],
+  ];
+  for (const [name, value] of malformedEvents) {
+    await t.test(name, async () => {
+      for (const cached of [false, true]) {
+        const { client, hydrationQueries } = projectHistoryClient([value], { cached });
+        await assert.rejects(
+          readTypedIssueHistory({ ...options(client, "project_history"), subjectId: subject.id }),
+          /typed_history_event_unverified/,
+        );
+        assert.equal(hydrationQueries.length, 0);
+      }
+    });
+  }
+
+  for (const cached of [false, true]) {
+    const nullProject = projectHistoryClient([projectEvent({ project: null })], { cached });
+    assert.deepEqual(
+      await readTypedIssueHistory({ ...options(nullProject.client, "project_history"), subjectId: subject.id }),
+      [],
+    );
+    assert.equal(nullProject.hydrationQueries.length, 0);
+
+    const privateProject = projectHistoryClient([projectEvent({ project: { id: "PVT_allowed", public: false } })], {
+      cached,
+    });
+    await assert.rejects(
+      readTypedIssueHistory({ ...options(privateProject.client, "project_history"), subjectId: subject.id }),
+      /project_public_scope_unverified/,
+    );
+    assert.equal(privateProject.hydrationQueries.length, 0);
+  }
+});
+
+test("project_history hydration queries __typename and rejects mismatched __typename, actor, or detail shape", async (t) => {
+  const valid = projectEvent();
+  const reorderedActor = {
+    login: actor.login,
+    databaseId: actor.databaseId,
+    __typename: actor.__typename,
+    id: actor.id,
+  };
+  const okFixture = projectHistoryClient([valid], {
+    cached: true,
+    detail: (event) => ({ ...event, actor: reorderedActor, previousStatus: "Todo", status: "Done" }),
+  });
+  const [hydrated] = await readTypedIssueHistory({
+    ...options(okFixture.client, "project_history"),
+    subjectId: subject.id,
+  });
+  assert.equal(hydrated.event.__typename, "ProjectV2ItemStatusChangedEvent");
+  assert.equal(okFixture.hydrationQueries.length, 1);
+  assert.match(
+    okFixture.hydrationQueries[0],
+    /node\(id:\$id\)\s*\{\s*__typename\s+\.\.\.\s*on ProjectV2ItemStatusChangedEvent\s*\{/,
+  );
+
+  for (const matchingActor of [null, { __typename: "Mannequin", login: "synthetic-mannequin" }]) {
+    const eventWithActor = projectEvent({ actor: matchingActor });
+    const fixture = projectHistoryClient([eventWithActor], { cached: true });
+    const [record] = await readTypedIssueHistory({
+      ...options(fixture.client, "project_history"),
+      subjectId: subject.id,
+    });
+    assert.deepEqual(record.event.actor, matchingActor);
+  }
+
+  const badHydrations = [
+    ["null detail", valid, () => null],
+    ["array detail", valid, () => []],
+    [
+      "missing detail __typename",
+      valid,
+      (event) => ({ ...event, __typename: undefined, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "wrong detail __typename",
+      valid,
+      (event) => ({ ...event, __typename: "Issue", previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "spoofed actor databaseId",
+      valid,
+      (event) => ({
+        ...event,
+        actor: { ...actor, databaseId: 999, login: "spoofed" },
+        previousStatus: "Todo",
+        status: "Done",
+      }),
+    ],
+    [
+      "mismatched actor id",
+      valid,
+      (event) => ({ ...event, actor: { ...actor, id: "U_other" }, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "mismatched actor login",
+      valid,
+      (event) => ({ ...event, actor: { ...actor, login: "other-login" }, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "mismatched actor __typename",
+      valid,
+      (event) => ({ ...event, actor: { ...actor, __typename: "Bot" }, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "detail actor cleared to null",
+      valid,
+      (event) => ({ ...event, actor: null, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "detail actor invented over null",
+      projectEvent({ actor: null }),
+      (event) => ({ ...event, actor, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "detail actor missing",
+      valid,
+      (event) => ({ ...event, actor: undefined, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "detail actor extra field",
+      valid,
+      (event) => ({ ...event, actor: { ...actor, type: "Bot" }, previousStatus: "Todo", status: "Done" }),
+    ],
+    [
+      "detail project id array",
+      valid,
+      (event) => ({ ...event, project: { id: ["PVT_allowed"], public: true }, previousStatus: "Todo", status: "Done" }),
+    ],
+  ];
+  for (const [name, sourceEvent, buildDetail] of badHydrations) {
+    await t.test(name, async () => {
+      for (const cached of [false, true]) {
+        const { client } = projectHistoryClient([sourceEvent], { cached, detail: buildDetail });
+        await assert.rejects(
+          readTypedIssueHistory({ ...options(client, "project_history"), subjectId: subject.id }),
+          /project_history_scope_unverified/,
+        );
+      }
+    });
+  }
+});
+
+test("malformed or duplicate resumed project_history checkpoints reject the entire history without hydrating", async () => {
+  const good = projectEvent({ id: "E_good" });
+  const bad = projectEvent({ id: "E_bad", __typename: "CrossReferencedEvent" });
+  for (const events of [
+    [good, bad],
+    [bad, good],
+  ]) {
+    const { client, hydrationQueries } = projectHistoryClient(events, { cached: true });
+    await assert.rejects(
+      readTypedIssueHistory({ ...options(client, "project_history"), subjectId: subject.id }),
+      /typed_history_event_unverified/,
+    );
+    assert.equal(hydrationQueries.length, 0);
+  }
+
+  const duplicate = projectHistoryClient([good, good], { cached: true });
+  await assert.rejects(
+    readTypedIssueHistory({ ...options(duplicate.client, "project_history"), subjectId: subject.id }),
+    /typed_history_duplicate_event/,
+  );
+  assert.equal(duplicate.hydrationQueries.length, 0);
+});
+
+test("normalization independently rejects poisoned cached project_history events and actor hydration mismatches", async () => {
+  const runNormalize = (events, detail) => {
+    const { client } = projectHistoryClient(events, { cached: true, detail });
+    const record = { event: { ...events[0], previousStatus: "Todo", status: "Done" }, subject };
+    const normalize = createGithubEvidenceNormalizer({
+      client: syntheticRepositoryClient(repository.id, client),
+      source: "synthetic",
+      allowedRepositoryIds: [repository.id],
+      isSynthetic: true,
+    });
+    return normalize({
+      repository,
+      family: "project_history",
+      factKey: "synthetic",
+      observedAt: "2026-10-02T00:00:00Z",
+      policyVersion: "synthetic/v1",
+      fact: {
+        subjectId: record.event.id,
+        historySubjectId: subject.id,
+        sourceRevision: typedHistoryRevision(record),
+        sourceUrl: subject.url,
+        evidence: "observed_transition",
+        actorId: "3",
+        occurredAt: record.event.createdAt,
+        state: "present",
+      },
+    });
+  };
+
+  await assert.rejects(
+    runNormalize([projectEvent({ __typename: "NotAProjectEvent" })]),
+    /typed_history_event_unverified/,
+  );
+  await assert.rejects(
+    runNormalize([projectEvent()], (event) => ({
+      ...event,
+      actor: { ...actor, databaseId: 999, login: "spoofed" },
+      previousStatus: "Todo",
+      status: "Done",
+    })),
+    /project_history_scope_unverified/,
+  );
+});
+
+test("fresh scanGraphql rejects blank event ids before persisting a checkpoint", async () => {
+  for (const [family, badEvent] of [
+    ["relationships", { ...baseEvent, id: "   " }],
+    ["project_history", projectEvent({ id: "   " })],
+  ]) {
+    const checkpoints = syntheticCheckpointStore();
+    const client = new GithubReadClient({
+      apiOrigin: "https://api.synthetic.invalid",
+      token: async () => "synthetic-token",
+      checkpoints,
+      fetch: async (_url, request) => {
+        const { query } = JSON.parse(request.body);
+        const data = query.includes("... on ProjectV2 {")
+          ? { node: { id: "PVT_allowed", public: true } }
+          : {
+              repository: {
+                databaseId: repository.id,
+                isPrivate: false,
+                issue: {
+                  ...subject,
+                  timelineItems: { nodes: [badEvent], pageInfo: { hasNextPage: false, endCursor: null } },
+                },
+              },
+            };
+        return new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
+      },
+    });
+    await assert.rejects(
+      readTypedIssueHistory({
+        client: client.forRepository(repository.id),
+        source: "synthetic",
+        repository,
+        number: 1,
+        subjectId: subject.id,
+        family,
+        scanId: `blank-id-${family}`,
+      }),
+      /typed_history_event_unverified/,
+    );
+    const key = `typed-history:subject-v2:${repository.id}:${family}:1:blank-id-${family}`;
+    assert.equal(await checkpoints.forRepository(repository.id).load(key), undefined);
+    assert.equal(await checkpoints.load(key), undefined);
+  }
 });

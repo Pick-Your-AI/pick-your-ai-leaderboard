@@ -3,6 +3,9 @@ import { assertPublicProjects } from "./project-snapshots.js";
 import type { GithubReadClient } from "./client.js";
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+const actorFields = ["__typename", "login", "id", "databaseId"] as const;
+const own = (value: Record<string, unknown>, key: string): unknown =>
+  Object.hasOwn(value, key) ? value[key] : undefined;
 export interface TypedHistoryRecord {
   event: Record<string, unknown>;
   subject: { id: string; url: string };
@@ -10,7 +13,36 @@ export interface TypedHistoryRecord {
 export const typedHistoryRevision = (value: TypedHistoryRecord): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-function assertRelationshipEvent(event: unknown, repository: { id: number; slug: string }): void {
+function isValidActor(value: unknown): value is Record<string, unknown> | null {
+  if (value === null) return true;
+  if (!object(value)) return false;
+  if (!Object.keys(value).every((key) => (actorFields as readonly string[]).includes(key))) return false;
+  const typeName = own(value, "__typename");
+  const login = own(value, "login");
+  const id = own(value, "id");
+  const databaseId = own(value, "databaseId");
+  if (typeof typeName !== "string" || !typeName.trim()) return false;
+  if (login !== undefined && login !== null && typeof login !== "string") return false;
+  if (id !== undefined && id !== null && (typeof id !== "string" || !id.trim())) return false;
+  if (
+    databaseId !== undefined &&
+    databaseId !== null &&
+    (typeof databaseId !== "number" || !Number.isSafeInteger(databaseId) || databaseId < 1)
+  )
+    return false;
+  return true;
+}
+
+function sameActor(left: unknown, right: unknown): boolean {
+  if (!isValidActor(left) || !isValidActor(right)) return false;
+  if (left === null || right === null) return left === right;
+  return actorFields.every((field) => own(left, field) === own(right, field));
+}
+
+function assertRelationshipEvent(
+  event: unknown,
+  repository: { id: number; slug: string },
+): asserts event is Record<string, unknown> {
   if (!object(event) || typeof event.id !== "string" || !event.id.trim() || typeof event.createdAt !== "string")
     throw new Error("typed_history_event_unverified");
   let field: "parent" | "blockingIssue";
@@ -43,6 +75,27 @@ function assertRelationshipEvent(event: unknown, repository: { id: number; slug:
     !Number.isSafeInteger(Number(target.url.slice(prefix.length)))
   )
     throw new Error("relationship_endpoint_not_authorized");
+}
+
+function assertProjectHistoryEvent(event: unknown): asserts event is Record<string, unknown> {
+  if (
+    !object(event) ||
+    typeof event.id !== "string" ||
+    !event.id.trim() ||
+    typeof event.createdAt !== "string" ||
+    event.__typename !== "ProjectV2ItemStatusChangedEvent" ||
+    typeof event.wasAutomated !== "boolean" ||
+    !isValidActor(event.actor)
+  )
+    throw new Error("typed_history_event_unverified");
+  if (
+    event.project !== null &&
+    (!object(event.project) ||
+      typeof event.project.id !== "string" ||
+      !event.project.id.trim() ||
+      typeof event.project.public !== "boolean")
+  )
+    throw new Error("typed_history_event_unverified");
 }
 
 /** Selected native issue/PR histories only; no reconstruction from current Project/relationship fields. */
@@ -164,8 +217,8 @@ export async function readTypedIssueHistory(options: {
       const subject = { id: item.id, url: item.url as string };
       return {
         nodes: item.timelineItems.nodes.map((event): TypedHistoryRecord => {
-          if (!object(event) || typeof event.id !== "string" || typeof event.createdAt !== "string")
-            throw new Error("typed_history_event_unverified");
+          if (options.family === "relationships") assertRelationshipEvent(event, options.repository);
+          else assertProjectHistoryEvent(event);
           return { event, subject };
         }),
         pageInfo: item.timelineItems.pageInfo as { hasNextPage: boolean; endCursor: string | null },
@@ -174,10 +227,12 @@ export async function readTypedIssueHistory(options: {
   });
   if (records.length > 10000) throw new Error("typed_history_budget_exceeded");
   const result: TypedHistoryRecord[] = [];
-  const seen = new Set();
+  const seen = new Set<string>();
+  const approvedProjectRecords: { record: TypedHistoryRecord; projectId: string }[] = [];
   for (const record of records) {
     // A resumed or completed checkpoint can return earlier pages without invoking select again.
     if (
+      !object(record) ||
       !object(record.subject) ||
       typeof record.subject.id !== "string" ||
       !record.subject.id.trim() ||
@@ -186,38 +241,46 @@ export async function readTypedIssueHistory(options: {
     )
       throw new Error(subjectError);
     verifiedSubjectId = record.subject.id;
-    // Cached pages must prove the selected native type and its own endpoint too.
+    // Cached pages must prove the selected native type and its own endpoint or project scope too.
     if (options.family === "relationships") assertRelationshipEvent(record.event, options.repository);
-    if (seen.has(record.event.id)) throw new Error("typed_history_duplicate_event");
-    seen.add(record.event.id);
+    else assertProjectHistoryEvent(record.event);
+    const eventId = record.event.id as string;
+    if (seen.has(eventId)) throw new Error("typed_history_duplicate_event");
+    seen.add(eventId);
     if (options.family === "relationships") {
       result.push(record);
     } else {
-      const project = record.event.project;
-      if (!object(project) || !options.repository.allowedProjectIds?.includes(String(project.id))) continue;
+      const project = record.event.project as { id: string; public: boolean } | null;
+      if (project === null || !options.repository.allowedProjectIds?.includes(project.id)) continue;
       if (project.public !== true) throw new Error("project_public_scope_unverified");
-      const data = await options.client.graphql<{ node?: Record<string, unknown> }>(
-        options.source,
-        `query($id:ID!) { node(id:$id) { ... on ProjectV2ItemStatusChangedEvent { id createdAt wasAutomated ${actor} previousStatus status project { id public } } } }`,
-        { id: record.event.id },
-        options.assertAuthorized,
-      );
-      const detail = data.node;
-      if (
-        !detail ||
-        detail.id !== record.event.id ||
-        detail.createdAt !== record.event.createdAt ||
-        detail.wasAutomated !== record.event.wasAutomated ||
-        typeof detail.wasAutomated !== "boolean" ||
-        !object(detail.project) ||
-        detail.project.id !== project.id ||
-        detail.project.public !== true ||
-        typeof detail.previousStatus !== "string" ||
-        typeof detail.status !== "string"
-      )
-        throw new Error("project_history_scope_unverified");
-      result.push({ ...record, event: { ...detail, __typename: record.event.__typename } });
+      approvedProjectRecords.push({ record, projectId: project.id });
     }
+  }
+  for (const { record, projectId } of approvedProjectRecords) {
+    const data = await options.client.graphql<{ node?: Record<string, unknown> }>(
+      options.source,
+      `query($id:ID!) { node(id:$id) { __typename ... on ProjectV2ItemStatusChangedEvent { id createdAt wasAutomated ${actor} previousStatus status project { id public } } } }`,
+      { id: record.event.id },
+      options.assertAuthorized,
+    );
+    const detail = object(data) ? data.node : null;
+    if (
+      !object(detail) ||
+      detail.__typename !== "ProjectV2ItemStatusChangedEvent" ||
+      detail.id !== record.event.id ||
+      detail.createdAt !== record.event.createdAt ||
+      detail.wasAutomated !== record.event.wasAutomated ||
+      typeof detail.wasAutomated !== "boolean" ||
+      !sameActor(record.event.actor, detail.actor) ||
+      !object(detail.project) ||
+      typeof detail.project.id !== "string" ||
+      detail.project.id !== projectId ||
+      detail.project.public !== true ||
+      typeof detail.previousStatus !== "string" ||
+      typeof detail.status !== "string"
+    )
+      throw new Error("project_history_scope_unverified");
+    result.push({ ...record, event: { ...detail, __typename: "ProjectV2ItemStatusChangedEvent" } });
   }
   return result;
 }
