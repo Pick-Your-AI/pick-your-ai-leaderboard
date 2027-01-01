@@ -24,6 +24,8 @@ import {
   type MetricRegistry,
 } from "@pick-your-ai/contracts";
 import { startLiveUpdates, type LiveState } from "@pick-your-ai/service/live-client";
+import { trackPage } from "../lib/analytics.ts";
+import { AnalyticsNotice } from "../components/AnalyticsNotice.tsx";
 import { applyThemePreference, readThemePreference, type ThemePreference } from "../lib/theme.ts";
 import { ActivityFeed, ActivityProofs } from "./Activity.tsx";
 import { ActivityBurstGroups, CompactActivityFeed } from "./ActivityBursts.tsx";
@@ -479,6 +481,7 @@ export function RemoteApp() {
   const proofOpener = useRef<HTMLElement | null>(null);
   useEffect(() => {
     document.title = `${pageTitle(url.pathname)} · Pick Your AI Credits`;
+    trackPage();
   }, [url.pathname]);
   const [state, setState] = useState<State>({ status: "loading" });
   const [overviewActivity, setOverviewActivity] = useState<OverviewActivityState>({ status: "loading" });
@@ -1674,6 +1677,7 @@ export function RemoteApp() {
               )}
             </section>
           )}
+          {url.pathname === "/corrections" && <AnalyticsNotice />}
         </div>
       </main>
       {selected.proof && !parsed.error && (
