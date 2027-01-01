@@ -495,9 +495,12 @@ for (const moveFocus of [false, true]) {
       await page.emulateMedia({ reducedMotion: "no-preference" });
       const start = new Date("2026-10-20T12:00:00Z");
       await page.clock.install({ time: start });
-      await page.clock.pauseAt(new Date(start.getTime() + 1_000));
-      await page.goto("/leaderboards/prs_reviewed?ui=prototype");
-      await expect(page.locator("h1")).toBeVisible();
+      // The static startup fallback already has an h1. Wait for the rendered
+      // initial snapshot before pausing time for the focus-preservation test.
+      await ready(page, "/leaderboards/prs_reviewed?ui=prototype");
+      await expect(page.locator(".freshness")).toContainText("Snapshot syn-r42");
+      const pauseFrom = await page.evaluate(() => Date.now());
+      await page.clock.pauseAt(new Date(pauseFrom + 1_000));
       await page.clock.runFor(200);
 
       const freshness = page.locator(".freshness");
@@ -571,9 +574,12 @@ test("automatic prototype follow preserves the focused Apply control when reduce
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const start = new Date("2026-10-20T12:00:00Z");
   await page.clock.install({ time: start });
-  await page.clock.pauseAt(new Date(start.getTime() + 1_000));
-  await page.goto("/leaderboards/prs_reviewed?ui=prototype");
-  await expect(page.locator("h1")).toBeVisible();
+  // The static startup fallback already has an h1. Wait for the rendered
+  // initial snapshot before pausing time for the reduced-motion and focus test.
+  await ready(page, "/leaderboards/prs_reviewed?ui=prototype");
+  await expect(page.locator(".freshness")).toContainText("Snapshot syn-r42");
+  const pauseFrom = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(pauseFrom + 1_000));
   await page.clock.runFor(200);
 
   const freshness = page.locator(".freshness");
