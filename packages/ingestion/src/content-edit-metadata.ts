@@ -77,6 +77,17 @@ function identifier(value: unknown): string {
   return value;
 }
 
+function repositorySlug(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    value.length > 256 ||
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) ||
+    value.split("/").some((part) => part === "." || part === "..")
+  )
+    return invalid();
+  return value;
+}
+
 function timestamp(value: unknown): string {
   if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value)) return invalid();
   const date = new Date(value);
@@ -153,6 +164,7 @@ export function parseContentEditMetadata(value: unknown): ContentEditMetadata {
       ? /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(issues|pull)\/([1-9][0-9]*)$/.exec(parent.url)
       : null;
   if (!match || match[0] !== parent.url || match[2] !== route || match[3] !== String(number)) return invalid();
+  repositorySlug(match[1]);
   const selectedParent: ContentEditMetadata["parent"] = {
     kind: parent.kind,
     id: identifier(parent.id),
@@ -187,16 +199,7 @@ export function parseCommentEditMetadata(value: unknown): CommentEditMetadata {
   if (entry.version !== "github-comment-edit-metadata/v1" || typeof entry.includesCreatedEdit !== "boolean")
     return invalid();
   const repository = fields(entry.repository, ["id", "slug"]);
-  const slug = repository.slug;
-  const match = typeof slug === "string" ? /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.exec(slug) : null;
-  if (
-    !match ||
-    match[0] !== slug ||
-    (slug as string).length > 256 ||
-    (slug as string).split("/").some((part) => part === "." || part === "..")
-  )
-    return invalid();
-  const selectedRepository = { id: integer(repository.id, 1), slug: slug as string };
+  const selectedRepository = { id: integer(repository.id, 1), slug: repositorySlug(repository.slug) };
   const target = fields(entry.target, ["kind", "id", "url", "parent"]);
   if (
     ![
