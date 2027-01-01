@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  checks:
+  preflight:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -57,9 +57,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
-      - run: npm test
-        env:
-          PIPELINE_SCOPE_STORAGE_TEST_DATABASE_URL: postgres://leaderboard:leaderboard@127.0.0.1:5432/leaderboard_test
       - name: Verify file-backed pipeline storage survives reopen
         run: >-
           env -u PIPELINE_SCOPE_STORAGE_TEST_DATABASE_URL
@@ -74,6 +71,65 @@ jobs:
       - run: python scripts/validate_plan.py
       - run: python -m unittest discover -s tests -v
       - run: python scripts/render_docs.py --check
+
+  test:
+    runs-on: ubuntu-latest
+    needs: preflight
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: leaderboard
+          POSTGRES_PASSWORD: leaderboard
+          POSTGRES_DB: leaderboard_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U leaderboard -d leaderboard_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://leaderboard:leaderboard@127.0.0.1:5432/leaderboard_test
+      PIPELINE_SCOPE_STORAGE_TEST_DATABASE_URL: postgres://leaderboard:leaderboard@127.0.0.1:5432/leaderboard_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm install --global npm@12.2.0
+      - run: npm ci
+      - run: npm run build
+      - name: Run npm test shard ${{ matrix.shard }} of 4
+        run: node scripts/run-test-shard.mjs --shard ${{ matrix.shard }} --total 4
+
+  checks:
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [preflight, test]
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Verify preflight and test jobs succeeded
+        shell: bash
+        run: |
+          echo "preflight=${{ needs.preflight.result }}"
+          echo "test=${{ needs.test.result }}"
+          if [ "${{ needs.preflight.result }}" != "success" ] || [ "${{ needs.test.result }}" != "success" ]; then
+            echo "Required upstream job did not succeed."
+            exit 1
+          fi
 
   htaccess-check:
     name: Apache .htaccess offline rules
