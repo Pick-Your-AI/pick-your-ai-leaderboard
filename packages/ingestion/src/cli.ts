@@ -3,29 +3,7 @@ import { createIngestionServer, runWorker } from "./runtime.js";
 import { InboxStore, postgresDatabase } from "./store.js";
 import { SnapshotStore } from "./snapshots.js";
 import { CollectionStore } from "./collection.js";
-
-function scopeFromEnvironment(raw: string | undefined): Map<number, Set<number>> {
-  if (!raw) throw new Error("Missing scope");
-  const parsed: unknown = JSON.parse(raw);
-  if (!Array.isArray(parsed)) throw new Error("Invalid scope");
-  const scope = new Map<number, Set<number>>();
-  for (const entry of parsed) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("Invalid scope");
-    const { installationId, repositoryIds } = entry as Record<string, unknown>;
-    if (
-      typeof installationId !== "number" ||
-      !Number.isSafeInteger(installationId) ||
-      installationId < 1 ||
-      !Array.isArray(repositoryIds) ||
-      repositoryIds.some((id) => !Number.isSafeInteger(id) || id < 1) ||
-      scope.has(installationId)
-    ) {
-      throw new Error("Invalid scope");
-    }
-    scope.set(installationId, new Set(repositoryIds as number[]));
-  }
-  return scope;
-}
+import { scopeFromEnvironment } from "./scope.js";
 
 async function main(): Promise<void> {
   const mode = process.argv[2];

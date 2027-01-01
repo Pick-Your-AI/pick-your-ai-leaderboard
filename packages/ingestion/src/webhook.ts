@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { MAX_REPOSITORIES_PER_INSTALLATION, assertInstallationScope } from "./scope.js";
 
 export interface Envelope {
   version: "github-delivery/v1";
@@ -162,6 +163,7 @@ export function createWebhookHandler(options: WebhookOptions): (request: Request
   // Snapshot configuration so mutation by a caller cannot silently widen source scope.
   const secrets = [...options.secrets];
   const scope = new Map([...options.scope].map(([id, repos]) => [id, new Set(repos)]));
+  assertInstallationScope(scope);
   return async (request) => {
     try {
       if (request.method !== "POST") throw new IntakeError(405, "method_not_allowed");
@@ -212,7 +214,10 @@ export function createWebhookHandler(options: WebhookOptions): (request: Request
           ids = [...scope.get(installationId)!];
           reason = "revoked";
         } else if (event === "installation_repositories" && data.action === "removed") {
-          if (!Array.isArray(data.repositories_removed) || data.repositories_removed.length > 1000)
+          if (
+            !Array.isArray(data.repositories_removed) ||
+            data.repositories_removed.length > MAX_REPOSITORIES_PER_INSTALLATION
+          )
             throw new IntakeError(400, "invalid_payload");
           ids = data.repositories_removed
             .map((value) => integer(object(value).id))
