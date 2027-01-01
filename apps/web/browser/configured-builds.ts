@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +11,15 @@ export default async function setup() {
   const root = await mkdtemp(join(tmpdir(), "lb-builds-"));
   const previous = process.env.PYAI_BROWSER_BUILDS;
   process.env.PYAI_BROWSER_BUILDS = root;
+  // A global timeout can exhaust Playwright's teardown budget. Exit handlers
+  // must be synchronous and must only remove the directory this run created.
+  const cleanupOnExit = () => rmSync(root, { recursive: true, force: true, maxRetries: 2 });
+  process.once("exit", cleanupOnExit);
   return async () => {
     if (previous === undefined) delete process.env.PYAI_BROWSER_BUILDS;
     else process.env.PYAI_BROWSER_BUILDS = previous;
     await rm(root, { recursive: true, force: true });
+    process.off("exit", cleanupOnExit);
   };
 }
 

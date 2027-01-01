@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { browserEndpoint } from "../browser/endpoint.ts";
@@ -41,6 +43,7 @@ test("concurrent readers see one complete build per exact set of public override
 });
 
 test("separate runs own their artifacts and remove partial output on failure", async () => {
+  const listeners = process.listenerCount("exit");
   const cleanup = await setup();
   const root = process.env.PYAI_BROWSER_BUILDS!;
   try {
@@ -65,6 +68,7 @@ test("separate runs own their artifacts and remove partial output on failure", a
     await cleanup();
   }
   assert.ok(!existsSync(root));
+  assert.equal(process.listenerCount("exit"), listeners);
 });
 
 test("parallel invocations use separate loopback endpoints and evidence directories", () => {
@@ -85,4 +89,31 @@ test("parallel invocations use separate loopback endpoints and evidence director
   for (const bad of ["", "1023", "65536", "04187", "4188.0", "0x105c", "4188 ", "4188 --host localhost"]) {
     assert.throws(() => browserEndpoint(bad), /PYAI_BROWSER_PORT/);
   }
+});
+
+test("a skipped Playwright teardown removes only the run's own builds and preserves failure", async (t) => {
+  const sandbox = await mkdtemp(join(tmpdir(), "browser-cleanup-"));
+  t.after(() => rm(sandbox, { recursive: true, force: true }));
+  const sibling = join(sandbox, "other-run");
+  await mkdir(sibling);
+  const child = spawnSync(process.execPath, ["--input-type=module"], {
+    cwd: import.meta.dirname,
+    env: { ...process.env, TMPDIR: sandbox, TEMP: sandbox, TMP: sandbox, PYAI_BROWSER_BUILDS: sibling },
+    timeout: 5_000,
+    encoding: "utf8",
+    input: `
+      import setup from "../browser/configured-builds.ts";
+      import { writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      const previous = process.env.PYAI_BROWSER_BUILDS;
+      await setup();
+      writeFileSync(join(process.env.PYAI_BROWSER_BUILDS, "partial"), "fixture");
+      process.env.PYAI_BROWSER_BUILDS = previous;
+      process.exit(7);
+    `,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 7, child.stderr);
+  assert.deepEqual(await readdir(sandbox), ["other-run"]);
+  assert.deepEqual(await readdir(sibling), []);
 });
