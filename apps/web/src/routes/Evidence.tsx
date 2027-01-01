@@ -1,3 +1,4 @@
+import { AnalyticsNotice } from "../components/AnalyticsNotice.tsx";
 import React from "react";
 import { PageHeader } from "../components/Layout.tsx";
 import { PersonName, ReceiptBody } from "../components/Receipt.tsx";
@@ -210,6 +211,7 @@ export function CorrectionsPage() {
           )}
         </ul>
       )}
+      <AnalyticsNotice />
     </>
   );
 }

@@ -1,3 +1,7 @@
+// Google Tag Manager and Google Analytics, for the public pages only (docs/analytics.md).
+const tagManager = "https://www.googletagmanager.com";
+const analytics = `${tagManager} https://*.google-analytics.com`;
+
 /** Bind public reads to the same non-secret API configuration baked into the app. */
 export function documentPolicyForApiBase(raw = "/api/v1"): string {
   const value = raw || "/api/v1";
@@ -33,12 +37,12 @@ export function documentPolicyForApiBase(raw = "/api/v1"): string {
   // Development HMR is deliberately outside this production policy.
   return [
     "default-src 'none'",
-    "script-src 'self'",
+    `script-src 'self' ${tagManager}`,
     "script-src-attr 'none'",
     "style-src 'self'",
-    "img-src 'none'",
+    `img-src ${analytics}`,
     "font-src 'self'",
-    `connect-src ${connection}`,
+    `connect-src ${connection} ${analytics}`,
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
