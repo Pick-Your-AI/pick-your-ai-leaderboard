@@ -50,6 +50,8 @@ function time(value: string): void {
   if (
     typeof value !== "string" ||
     !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ||
+    value.startsWith("0000-") ||
+    !Number.isFinite(Date.parse(value)) ||
     new Date(value).toISOString() !== value
   )
     throw new Error("invalid_dispatch_time");
