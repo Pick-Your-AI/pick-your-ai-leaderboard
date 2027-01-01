@@ -22,7 +22,7 @@ const explanationText = (value: unknown): string =>
     : fail();
 const identity = (value: unknown) => {
   const result = text(value, 200);
-  return id.test(result) ? result : fail();
+  return id.test(result) && result !== "." && result !== ".." ? result : fail();
 };
 const artifactIdentity = (value: unknown) => {
   const result = publicArtifactIdSchema.safeParse(value);
@@ -91,8 +91,10 @@ export function cardImageHref(
 export function achievements(value: unknown, selected: Selection, actorId: string) {
   const data = record(value);
   const meta = metadata(data, selected);
+  identity(meta.snapshotId);
+  identity(meta.head.snapshotId);
   if (
-    data.actorId !== actorId ||
+    identity(data.actorId) !== identity(actorId) ||
     (data.ruleVersion !== "accepted-evidence/v1" && data.ruleVersion !== "accepted-evidence/v2") ||
     (data.ruleVersion === "accepted-evidence/v1" && selected.category !== null)
   )
