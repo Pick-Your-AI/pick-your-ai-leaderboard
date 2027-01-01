@@ -131,6 +131,57 @@ test("window admission requires explicit valid UTC bounds, policy and a delivery
     );
 });
 
+test("window admission rejects year 0000 UTC bounds before database access and admits year 0001 boundary", async () => {
+  const unavailable = new OperatorInbox({
+    query: () => {
+      throw Error("database must not be reached");
+    },
+    transaction: () => {
+      throw Error("database must not be reached");
+    },
+  });
+  for (const invalid of [
+    { receivedSince: "0000-01-01T00:00:00.000Z", receivedUntil: "0000-01-02T00:00:00.000Z" },
+    { receivedSince: "0000-12-31T00:00:00.000Z", receivedUntil: "0001-01-01T00:00:00.000Z" },
+    { receivedSince: "0000-12-30T00:00:00.000Z", receivedUntil: "0000-12-31T23:59:59.999Z" },
+    { receivedUntil: "0000-01-02T00:00:00.000Z" },
+  ]) {
+    await assert.rejects(unavailable.previewReplayWindow({ ...scope, ...invalid }, allow), {
+      name: "Error",
+      message: "invalid_replay_window",
+    });
+    await assert.rejects(
+      unavailable.replayWindow(
+        { ...scope, expectedRevision: "a".repeat(64), operatorId: "7", reason: "operator_reviewed", ...invalid },
+        allow,
+      ),
+      {
+        name: "Error",
+        message: "invalid_replay_window",
+      },
+    );
+  }
+  const yearOneScope = {
+    ...scope,
+    receivedSince: "0001-01-01T00:00:00.000Z",
+    receivedUntil: "0001-01-02T00:00:00.000Z",
+  };
+  await insert(1, { receivedAt: yearOneScope.receivedSince });
+  const preview = await ops.previewReplayWindow(yearOneScope, allow);
+  assert.deepEqual(
+    preview.deliveries.map((row) => row.deliveryId),
+    [id(1)],
+  );
+  const receipt = await ops.replayWindow(request(preview), allow);
+  assert.equal(receipt.receipts.length, 1);
+  assert.deepEqual((await ops.read(9, allow)).receipts[0].batch.window, yearOneScope);
+  await db.query(
+    `UPDATE leaderboard_ingestion.replay_receipts
+     SET audit=jsonb_set(jsonb_set(audit,'{window,receivedSince}','"0000-01-01T00:00:00.000Z"'),'{window,receivedUntil}','"0000-01-02T00:00:00.000Z"')`,
+  );
+  assert.equal((await ops.read(9, allow)).receipts[0].batch, null);
+});
+
 test("preview includes only current-source quarantine inside half-open receive boundaries in stable order", async () => {
   await insert(2);
   await insert(1);

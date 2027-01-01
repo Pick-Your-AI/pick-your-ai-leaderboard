@@ -33,6 +33,7 @@ const maxReplayWindowMs = 31 * 24 * 60 * 60 * 1_000;
 const timestamp = (v: unknown): v is string =>
   typeof v === "string" &&
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v) &&
+  !v.startsWith("0000-") &&
   Number.isFinite(Date.parse(v)) &&
   new Date(v).toISOString() === v;
 const identity = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(v);
