@@ -3965,7 +3965,9 @@
           "priority": "P0",
           "acceptance_gate": "Evidence review",
           "workstream": "06 Historical backfill, reconciliation and coverage",
-          "metric_ids": [],
+          "metric_ids": [
+            "open_items_area_coverage"
+          ],
           "owner_role": "Data / application engineering",
           "scope": {
             "in": "Users can distinguish zero work from missing information.",
@@ -5039,6 +5041,11 @@
               "id": "LB-08.02.T6",
               "title": "Implement milestone-definition maintenance separately from issue milestone membership, including actor/time coverage limits",
               "done": false
+            },
+            {
+              "id": "LB-08.02.T7",
+              "title": "Collect public repository area:* label snapshots and LabeledEvent actor-kind attribution (people, pya-triage-jev[bot], other automation) via read-only GitHub App",
+              "done": false
             }
           ],
           "acceptance_criteria": [
@@ -5145,7 +5152,9 @@
             "assignments_coordinated",
             "milestones_curated",
             "label_taxonomy",
-            "milestone_definitions"
+            "milestone_definitions",
+            "open_items_area_coverage",
+            "open_items_needing_triage"
           ],
           "owner_role": "Data / application engineering",
           "scope": {
@@ -7610,6 +7619,11 @@
               "id": "LB-11.04.T4",
               "title": "Keep optional normalized views separate from raw-count boards",
               "done": false
+            },
+            {
+              "id": "LB-11.04.T5",
+              "title": "Expose a public newcomer needs-triage list linking to open unlabeled source items and owners without confidence scores or rankings",
+              "done": false
             }
           ],
           "acceptance_criteria": [
@@ -7660,7 +7674,8 @@
           "metric_ids": [
             "pr_accepted_rate",
             "review_wait",
-            "active_periods"
+            "active_periods",
+            "open_items_needing_triage"
           ],
           "owner_role": "Data / application engineering",
           "scope": {
@@ -9329,6 +9344,11 @@
               "id": "LB-14.04.T4",
               "title": "Support future repository onboarding through configuration",
               "done": false
+            },
+            {
+              "id": "LB-14.04.T5",
+              "title": "Render per-repository area-label coverage panel, trend, labeler breakdown and caveats (accessible light/dark, never colour-only, never ranked)",
+              "done": false
             }
           ],
           "acceptance_criteria": [
@@ -9377,7 +9397,10 @@
           "priority": "P1",
           "acceptance_gate": "Accessible user journey",
           "workstream": "14 Public boards, organization overview and evidence",
-          "metric_ids": [],
+          "metric_ids": [
+            "open_items_area_coverage",
+            "open_items_needing_triage"
+          ],
           "owner_role": "Frontend / accessibility",
           "scope": {
             "in": "The five existing programs have meaningful contribution portfolios.",
@@ -12962,7 +12985,7 @@
     "programs": 1,
     "epics": 20,
     "work_packages": 112,
-    "checklist_tasks": 474,
+    "checklist_tasks": 477,
     "proposed_issues": 133,
     "blocked_by_edges": 227
   },

@@ -199,7 +199,7 @@ test("overview department identities survive copied URLs and catalog form submis
       const catalog = page.getByRole("region", { name: "Metric discovery", exact: true });
       const filter = catalog.getByRole("combobox", { name: "Department", exact: true });
       await expect(filter).toHaveValue(department);
-      await expect(catalog.getByRole("status")).toHaveText("0 of 98 defined measures");
+      await expect(catalog.getByRole("status")).toHaveText("0 of 100 defined measures");
       const copied = page.url();
       await page.reload();
       await expect(filter).toHaveValue(department);
@@ -210,7 +210,7 @@ test("overview department identities survive copied URLs and catalog form submis
       await filter.selectOption(department);
       await catalog.getByRole("button", { name: "Search measures", exact: true }).click();
       await expect(filter).toHaveValue(department);
-      await expect(catalog.getByRole("status")).toHaveText("0 of 98 defined measures");
+      await expect(catalog.getByRole("status")).toHaveText("0 of 100 defined measures");
       const submitted = new URL(page.url());
       expect(submitted.searchParams.get("department")).toBe(department);
       expect(submitted.searchParams.get("snapshot")).toBe(pin);
@@ -260,7 +260,7 @@ test("unresolved overview metadata keeps the complete catalog reachable without 
     const link = section.getByRole("link", { name: "All metric definitions", exact: true });
     await link.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("status").filter({ hasText: "98 of 98" })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "100 of 100" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Department", exact: true })).toBeDisabled();
     expect(new URL(page.url()).searchParams.get("snapshot")).toBe(pin);
     expect(new URL(page.url()).searchParams.get("repository")).toBe("overview-repository");

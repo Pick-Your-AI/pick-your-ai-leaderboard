@@ -16,3 +16,5 @@ export * from "./activity-periods.js";
 export * from "./ui.js";
 
 export * from "./collaborations.js";
+
+export * from "./repository-label-coverage.js";

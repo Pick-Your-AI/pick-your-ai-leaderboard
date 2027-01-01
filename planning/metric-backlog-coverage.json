@@ -5,11 +5,11 @@
   "catalog_path": "metrics-and-ingestion.json",
   "backlog_path": "project-backlog.json",
   "summary": {
-    "catalog_metrics": 98,
-    "mapped_metrics": 98,
+    "catalog_metrics": 100,
+    "mapped_metrics": 100,
     "unmapped_metrics": 0,
     "release_eligibility_counts": {
-      "descriptive-only": 16,
+      "descriptive-only": 18,
       "conditional": 21,
       "automatic baseline": 19,
       "deferred advanced": 1,
@@ -3173,6 +3173,72 @@
         "event_clock": "event_at",
         "subjective_qualification": "No subjective quality inference from measured activity",
         "launch_gate": "All common gates and source-specific work-package acceptance must pass. Existing source gaps remain labeled."
+      }
+    },
+    {
+      "metric_id": "open_items_area_coverage",
+      "name": "Open items with area label",
+      "primary_work_packages": [
+        "LB-06.05",
+        "LB-08.02",
+        "LB-14.04"
+      ],
+      "work_package_titles": [
+        "Expose coverage and freshness diagnostics",
+        "Recognize labels, milestones and ownership routing",
+        "Build Project, repository and workstream views"
+      ],
+      "release_eligibility": "descriptive-only",
+      "coverage_assessment": "covered",
+      "clarification_ids": [],
+      "definition": {
+        "unit": "share and count of open public items with an area:* label",
+        "aggregation": "repository_snapshot_coverage_never_ranked",
+        "numerator": "open public issues and pull requests carrying at least one area:* label at snapshot_at, with an actor-kind breakdown (people, pya-triage-jev[bot], other automation, unknown) counting area:* LabeledEvent entries rather than unique covered items (counts can exceed coveredItems when multiple area:* events occur on one item, and covered items without recorded area:* label events add nothing)",
+        "denominator": {
+          "kind": "open_public_items",
+          "definition": "All open public issues and pull requests in the same repository at snapshot_at; private repositories and model confidence scores are excluded."
+        },
+        "denominator_filter_rule": "Apply identical public-repository visibility and snapshot_at scope to numerator and denominator; report explicit null share when denominator is zero.",
+        "display_policy": "context",
+        "release_eligibility": "descriptive-only",
+        "source_coverage_class": "snapshot",
+        "event_clock": "snapshot_at",
+        "subjective_qualification": "Repository triage coverage only; never contributor credit, never feeds any ranking, and excludes model confidence scores",
+        "launch_gate": "All common gates, public-only visibility, non-ranking audit, and real-data reconciliation against direct GitHub counts must pass."
+      }
+    },
+    {
+      "metric_id": "open_items_needing_triage",
+      "name": "Open items needing triage",
+      "primary_work_packages": [
+        "LB-08.02",
+        "LB-11.04",
+        "LB-14.04"
+      ],
+      "work_package_titles": [
+        "Recognize labels, milestones and ownership routing",
+        "Implement newcomer and sustained-participation views",
+        "Build Project, repository and workstream views"
+      ],
+      "release_eligibility": "descriptive-only",
+      "coverage_assessment": "covered",
+      "clarification_ids": [],
+      "definition": {
+        "unit": "open public items lacking an area:* label",
+        "aggregation": "repository_snapshot_list_never_ranked",
+        "numerator": "open public issues and pull requests without an area:* label at snapshot_at, linked to source URLs and existing repository owners",
+        "denominator": {
+          "kind": "not_applicable",
+          "definition": "Repository snapshot list and count; show total open public items and source-coverage caveats separately."
+        },
+        "denominator_filter_rule": "Apply identical public-repository visibility and snapshot_at scope; exclude private repositories and model confidence scores.",
+        "display_policy": "context",
+        "release_eligibility": "descriptive-only",
+        "source_coverage_class": "snapshot",
+        "event_clock": "snapshot_at",
+        "subjective_qualification": "Newcomer triage discovery only; never contributor credit, never ranked, and excludes model confidence scores",
+        "launch_gate": "All common gates, public-only visibility, non-ranking audit, and real-data reconciliation against direct GitHub counts must pass."
       }
     }
   ],

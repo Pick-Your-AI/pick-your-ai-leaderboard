@@ -3,12 +3,12 @@
   "generated_at": "2026-10-17T02:36:01.763277+00:00",
   "authoritative_backlog": "../project-backlog.json",
   "master_generated_at": "2026-10-17T02:36:00.985200+00:00",
-  "master_sha256": "dfa6b7d2f34b4e2b654166bc10b26be7dcf23ecd1f5317dab9ef3f24bb8628f6",
+  "master_sha256": "6ce24da5d5915d240e9001c745662d94d2cad12cb18662ed068098b094b8c5a7",
   "master_counts": {
     "programs": 1,
     "epics": 20,
     "work_packages": 112,
-    "checklist_tasks": 474,
+    "checklist_tasks": 477,
     "proposed_issues": 133,
     "blocked_by_edges": 227
   },

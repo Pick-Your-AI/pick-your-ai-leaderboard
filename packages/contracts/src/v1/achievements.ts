@@ -56,7 +56,7 @@ export const achievementProofSchema = z
     repositoryId: identifier.nullable(),
     sourceUrl: publicUrl,
     roles,
-    metricIds: z.array(identifier).min(1).max(98).refine(unique),
+    metricIds: z.array(identifier).min(1).max(100).refine(unique),
     occurredAt: time,
     activityState: z.literal("accepted"),
     qualification: z.literal("eligible"),

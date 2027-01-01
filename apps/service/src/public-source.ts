@@ -316,7 +316,7 @@ export function projectRead(
     (selected.physicalEvidence !== undefined &&
       (!Array.isArray(selected.physicalEvidence) || selected.physicalEvidence.length > 10000)) ||
     !Array.isArray(selected.ranking) ||
-    selected.ranking.length > 98
+    selected.ranking.length > 100
   )
     return reject();
   const ranking = selected.ranking.map((entry) => {
@@ -340,8 +340,8 @@ export function projectRead(
       : rankingPresentationPolicySchema.parse(selected.rankingPresentationPolicy);
   if (
     (selected.disabledMetrics !== undefined &&
-      (!Array.isArray(selected.disabledMetrics) || selected.disabledMetrics.length > 98)) ||
-    (selected.methodology !== undefined && (!Array.isArray(selected.methodology) || selected.methodology.length > 98))
+      (!Array.isArray(selected.disabledMetrics) || selected.disabledMetrics.length > 100)) ||
+    (selected.methodology !== undefined && (!Array.isArray(selected.methodology) || selected.methodology.length > 100))
   )
     return reject();
   const disabledMetrics = (selected.disabledMetrics ?? []).map((entry) => {

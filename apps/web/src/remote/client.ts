@@ -835,7 +835,7 @@ export function validateExport(value: unknown, selected: Selection, expectedMetr
     integer(data.totalRows),
     ranking,
   );
-  const physicalMethodology = array(data.methodology, 98).map((value) => {
+  const physicalMethodology = array(data.methodology, 100).map((value) => {
     const entry = object(value);
     return {
       metricId: identity(entry.metricId),
@@ -1012,7 +1012,7 @@ export function validateExport(value: unknown, selected: Selection, expectedMetr
       throw new ReadFailure(502, "invalid_export_response");
     diagnosticActors.add(entry.actorId);
   }
-  for (const value of array(data.methodology, 98)) {
+  for (const value of array(data.methodology, 100)) {
     const entry = object(value);
     onlyExportKeys(entry, ["metricId", "policyVersion", "policySignature", "policyLink"]);
     if (identity(entry.metricId) !== metric.id) throw new ReadFailure(502, "api_metric_mismatch");
@@ -1076,7 +1076,7 @@ export function metadata(value: unknown, selected: Selection): Metadata {
     throw new ReadFailure(502, "invalid_api_response");
   const snapshotId = identity(data.snapshotId);
   if (selected.snapshot && selected.snapshot !== snapshotId) throw new ReadFailure(502, "api_snapshot_mismatch");
-  const disabledMetrics = array(data.disabledMetrics ?? [], 98).map(disabledMetric);
+  const disabledMetrics = array(data.disabledMetrics ?? [], 100).map(disabledMetric);
   if (new Set(disabledMetrics.map((item) => item.id)).size !== disabledMetrics.length)
     throw new ReadFailure(502, "invalid_disabled_metric_response");
   return {
@@ -1094,7 +1094,7 @@ export function metadata(value: unknown, selected: Selection): Metadata {
       publishedAt: timestamp(head.publishedAt),
     },
     coverage: array(data.coverage, 500).map((item) => coverageSchema.parse(item)),
-    methodology: array(data.methodology ?? [], 98).map((value) => {
+    methodology: array(data.methodology ?? [], 100).map((value) => {
       const item = object(value);
       return {
         metricId: identity(item.metricId),
@@ -1313,7 +1313,7 @@ export interface CategoryTotal {
   unknown: number;
 }
 function categoryTotals(value: unknown): CategoryTotal[] {
-  return array(value, 98).map((value) => {
+  return array(value, 100).map((value) => {
     const item = object(value);
     return {
       metricId: identity(item.metricId),
@@ -1400,7 +1400,7 @@ function completeParticipationCoverage(result: MetricResult, scope: PublicScope,
 export function profile(value: unknown, selected: Selection): Profile {
   const data = object(value);
   if ((data.category ?? null) !== selected.category) throw new ReadFailure(502, "api_filter_mismatch");
-  const results = array(data.results, 98).map((item) => metricResultSchema.parse(item));
+  const results = array(data.results, 100).map((item) => metricResultSchema.parse(item));
   const meta = metadata(value, selected);
   const participation =
     data.activitySummary === undefined ? null : publicParticipationSchema.safeParse(data.activitySummary);
@@ -1572,7 +1572,7 @@ export function activityGroup(value: unknown, selected: Selection): ActivityGrou
     artifactCount: integer(data.artifactCount),
     factCount: integer(data.factCount),
     proofCount: integer(data.proofCount),
-    categoryIds: array(data.categoryIds, 98).map(identity),
+    categoryIds: array(data.categoryIds, 100).map(identity),
     artifactPreview: array(data.artifactPreview, 5).map((value) => {
       const item = object(value),
         artifactId = item.artifactId;

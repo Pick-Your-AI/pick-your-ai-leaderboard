@@ -2016,7 +2016,7 @@ export async function createPipeline(options) {
       config.scopes.length === 0
     )
       fail("empty_pipeline_configuration");
-    if (config.repositories.length > 100 || config.policies.length > 98 || config.scopes.length > 100)
+    if (config.repositories.length > 100 || config.policies.length > 100 || config.scopes.length > 100)
       fail("pipeline_scope_budget_exceeded");
     if (
       new Set(config.repositories.map((repo) => repo.id)).size !== config.repositories.length ||

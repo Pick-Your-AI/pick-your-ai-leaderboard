@@ -203,7 +203,7 @@ export function MethodologyChangesPage() {
       <ol className="receipt-list">
         <li className="receipt-row">
           <div className="receipt-row-main">
-            <span className="mono">{registry.policy_version}</span> Initial candidate registry of 98 measures
+            <span className="mono">{registry.policy_version}</span> Initial candidate registry of 100 measures
           </div>
           <div className="receipt-row-meta muted">
             No published policy change yet. Comparisons across policy versions will say when they are unavailable.
@@ -439,8 +439,8 @@ export function PrototypeGuidePage() {
       <section className="section" aria-labelledby="fixture">
         <h2 id="fixture">What the fixture contains</h2>
         <p>
-          {Object.keys(fixtureMetrics).length} of 98 registry measures have synthetic rows. Every count on a board links
-          to the rows behind it, and every row carries a fixture explanation. The remaining measures render as not
+          {Object.keys(fixtureMetrics).length} of 100 registry measures have synthetic rows. Every count on a board
+          links to the rows behind it, and every row carries a fixture explanation. The remaining measures render as not
           measured.
         </p>
       </section>

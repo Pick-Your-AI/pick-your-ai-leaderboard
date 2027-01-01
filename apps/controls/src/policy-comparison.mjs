@@ -346,7 +346,7 @@ export class PolicyComparisonStore {
     if (
       input.facts.length > comparisonLimitsV1.facts ||
       input.actors.length > comparisonLimitsV1.actors ||
-      policies.length > 98 ||
+      policies.length > 100 ||
       bytes([input, scope, policies, authorization, snapshot]) > comparisonLimitsV1.inputBytes
     )
       return { state: "unavailable", reason: "frozen_input_budget_exceeded" };

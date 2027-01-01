@@ -17,9 +17,9 @@ const fixture = async (name) =>
     ),
   );
 
-test("registry retains all 98 definitions and separately versioned candidate UI metadata", () => {
-  assert.equal(metricDefinitionsV1.length, 98);
-  assert.equal(new Set(metricDefinitionsV1.map(({ id }) => id)).size, 98);
+test("registry retains all 100 definitions and separately versioned candidate UI metadata", () => {
+  assert.equal(metricDefinitionsV1.length, 100);
+  assert.equal(new Set(metricDefinitionsV1.map(({ id }) => id)).size, 100);
   assert.equal(metricRegistryV1.ui_metadata.decision_state, "candidate");
   assert.equal(getMetricDefinition("pr_merged").definition.numerator,
     "one per merged PR in window; show team/shared authorship");

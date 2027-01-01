@@ -25,10 +25,10 @@ class ContractRegistryParityTests(unittest.TestCase):
         )
 
         self.assertEqual(candidate["contract_version"], "leaderboard-metrics/v1")
-        self.assertEqual(len(planned), 98)
+        self.assertEqual(len(planned), 100)
         self.assertEqual(candidate["metrics"], planned)
         self.assertEqual(
-            len({metric["id"] for metric in candidate["metrics"]}), 98
+            len({metric["id"] for metric in candidate["metrics"]}), 100
         )
 
     def test_ui_metadata_maps_every_definition_without_enabling_sources(self):
@@ -48,7 +48,7 @@ class ContractRegistryParityTests(unittest.TestCase):
         self.assertFalse(ui["public_enabled"])
         self.assertEqual({entry["metric_id"] for entry in ui["metrics"]},
                          {entry["id"] for entry in candidate["metrics"]})
-        self.assertEqual(len(ui["metrics"]), 98)
+        self.assertEqual(len(ui["metrics"]), 100)
         definitions = {entry["id"]: entry for entry in candidate["metrics"]}
         for entry in ui["metrics"]:
             self.assertEqual(entry["department"], definitions[entry["metric_id"]]["family"])

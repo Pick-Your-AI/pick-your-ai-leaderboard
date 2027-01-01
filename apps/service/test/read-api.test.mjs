@@ -264,7 +264,7 @@ const boardUrl = "/api/v1/boards?metric=pr_merged";
 test("anonymous public board, complete metric discovery and snapshot metadata", async (t) => {
   const { app, calls } = harness(t);
   const catalog = await app.inject("/api/v1/metrics");
-  assert.equal(catalog.json().metrics.length, 98);
+  assert.equal(catalog.json().metrics.length, 100);
   const result = await app.inject(boardUrl);
   assert.equal(result.statusCode, 200, result.body);
   const body = result.json();

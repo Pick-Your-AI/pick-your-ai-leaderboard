@@ -53,10 +53,10 @@ test("API primary navigation and a copied route preserve the displayed snapshot 
     api.next();
     await measures.press("Enter");
     await expect(page.getByRole("heading", { name: "Measures", exact: true })).toBeFocused();
-    await expect(page.getByRole("status").filter({ hasText: "98 of 98" })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "100 of 100" })).toBeVisible();
     const copied = page.url();
     await page.goto(copied);
-    await expect(page.getByRole("status").filter({ hasText: "98 of 98" })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "100 of 100" })).toBeVisible();
     expect(Object.fromEntries(new URL(page.url()).searchParams)).toMatchObject({ ...scope, snapshot: "api-1" });
     await page.getByRole("link", { name: "PRs merged", exact: true }).press("Enter");
     await expectSnapshot(page, "api-1");

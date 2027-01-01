@@ -77,7 +77,7 @@ export function checkedPolicyInputs(value: unknown, now = Date.now()): FrozenPol
       !rank(entry.snapshot.revision) ||
       entry.snapshot.revision === null ||
       !Array.isArray(entry.policies) ||
-      entry.policies.length > 98 ||
+      entry.policies.length > 100 ||
       !entry.policies.every((p) => object(p) && text(p.metricId) && text(p.version) && hash(p.policyHash)) ||
       new Set(entry.policies.map((p) => p.metricId)).size !== entry.policies.length
     )

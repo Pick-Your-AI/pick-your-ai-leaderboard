@@ -141,7 +141,7 @@ function decodeBurst(value: unknown, selected: Selection): ActivityBurst {
     data.activityState !== previewGroups[0]!.activityState
   )
     return invalid();
-  const categoryIds = list(data.categoryIds, 98);
+  const categoryIds = list(data.categoryIds, 100);
   if (
     !categoryIds.length ||
     categoryIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_.:-]{1,200}$/.test(id)) ||
