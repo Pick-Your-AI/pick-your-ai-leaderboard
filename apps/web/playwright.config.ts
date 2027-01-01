@@ -1,8 +1,12 @@
 import { defineConfig } from "@playwright/test";
+import { browserEndpoint } from "./browser/endpoint.ts";
+
+const { port, baseURL, outputDir, reportDir } = browserEndpoint();
 
 export default defineConfig({
   testDir: "./browser",
-  outputDir: "../../test-results/browser",
+  globalSetup: "./browser/configured-builds.ts",
+  outputDir,
   timeout: 45_000,
   globalTimeout: 900_000,
   expect: { timeout: 10_000 },
@@ -10,21 +14,21 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
   workers: 2,
-  reporter: [["list"], ["html", { outputFolder: "../../playwright-report", open: "never" }]],
+  reporter: [["list"], ["html", { outputFolder: reportDir, open: "never" }]],
   use: {
-    baseURL: "http://127.0.0.1:4187",
+    baseURL,
     browserName: "chromium",
     actionTimeout: 10_000,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     storageState: {
       cookies: [],
-      origins: [{ origin: "http://127.0.0.1:4187", localStorage: [{ name: "pyai.ui.mode", value: "prototype" }] }],
+      origins: [{ origin: baseURL, localStorage: [{ name: "pyai.ui.mode", value: "prototype" }] }],
     },
   },
   webServer: {
-    command: "npm run preview --workspace @pick-your-ai/web -- --host 127.0.0.1 --port 4187 --strictPort",
-    url: "http://127.0.0.1:4187",
+    command: `npm run preview --workspace @pick-your-ai/web -- --host 127.0.0.1 --port ${port} --strictPort`,
+    url: baseURL,
     reuseExistingServer: false,
     cwd: "../..",
   },
