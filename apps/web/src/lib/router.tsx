@@ -1,5 +1,6 @@
 import { parseScope, scopedHref } from "./scope.ts";
 import { scopeContext } from "../data/source.ts";
+import { trackPage } from "./analytics.ts";
 import { prototypeNavigation } from "./prototype-url.ts";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
@@ -39,6 +40,8 @@ export function RouterProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  useEffect(trackPage, [location.pathname]);
 
   const navigate = useCallback((to: string, options: { replace?: boolean } = {}) => {
     const url = new URL(to, window.location.href);
