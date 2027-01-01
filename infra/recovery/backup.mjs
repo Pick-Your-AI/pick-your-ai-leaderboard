@@ -4,7 +4,34 @@ import { dirname, join, basename, resolve } from "node:path";
 
 const format = "leaderboard-backup/v1";
 const maxBytes = 64 * 1024 * 1024;
+const gcmIvBytes = 12;
+const gcmAuthTagBytes = 16;
+const canonicalBase64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
 const digest = (data) => createHash("sha256").update(data).digest("hex");
+function isPlainObject(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+function decodeCanonicalBase64(value, label, { exactBytes, maxLength, allowEmpty = true } = {}) {
+  if (typeof value !== "string") throw new Error(`Invalid backup ${label}`);
+  if (maxLength !== undefined && value.length > maxLength) throw new Error("Backup exceeds restore bound");
+  if (!allowEmpty && value.length === 0) throw new Error(`Invalid backup ${label}`);
+  if (exactBytes !== undefined && value.length !== Math.ceil(exactBytes / 3) * 4) {
+    throw new Error(`Invalid backup ${label}`);
+  }
+  if (value.length % 4 !== 0 || !canonicalBase64Pattern.test(value)) {
+    throw new Error(`Invalid backup ${label}`);
+  }
+  const decoded = Buffer.from(value, "base64");
+  if (exactBytes !== undefined && decoded.length !== exactBytes) {
+    throw new Error(`Invalid backup ${label}`);
+  }
+  if (decoded.toString("base64") !== value) {
+    throw new Error(`Invalid backup ${label}`);
+  }
+  return decoded;
+}
 function canonical(value) {
   const normalize = (item) =>
     Array.isArray(item)
@@ -74,8 +101,8 @@ export function encryptBackup({
     dumpSha256: digest(capturedDump),
     payloadSha256: digest(payload),
   };
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", capturedKey, iv);
+  const iv = randomBytes(gcmIvBytes);
+  const cipher = createCipheriv("aes-256-gcm", capturedKey, iv, { authTagLength: gcmAuthTagBytes });
   cipher.setAAD(Buffer.from(JSON.stringify(metadata)));
   const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
   return {
@@ -89,25 +116,38 @@ export function encryptBackup({
 /** Authenticate before any restore mutation; expiry and expected revisions fail closed. */
 export function decryptBackup(envelope, { key, now, expectedDumpSha256, allowExpired = false } = {}) {
   validateKey(key);
+  // Capture the selected key before reading properties from an untrusted envelope.
+  const capturedKey = createSecretKey(key);
   now = timestamp(now);
+  if (!isPlainObject(envelope)) throw new Error("Backup envelope must be a plain object");
   const { iv, tag, ciphertext, ...metadata } = envelope;
   if (metadata.format !== format) throw new Error("Unsupported backup format");
-  if (!allowExpired && Date.parse(timestamp(now)) >= Date.parse(timestamp(metadata.expiresAt)))
-    throw new Error("Backup has expired");
-  if (Date.parse(timestamp(metadata.createdAt)) > Date.parse(now)) throw new Error("Backup is from the future");
-  if (typeof ciphertext !== "string" || ciphertext.length > maxBytes * 3)
-    throw new Error("Backup exceeds restore bound");
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64"));
+  if (Object.values(metadata).some((value) => typeof value !== "string")) {
+    throw new Error("Invalid backup metadata");
+  }
+  const expiresAt = timestamp(metadata.expiresAt);
+  const createdAt = timestamp(metadata.createdAt);
+  timestamp(metadata.sourceCutoff);
+  if (!allowExpired && Date.parse(now) >= Date.parse(expiresAt)) throw new Error("Backup has expired");
+  if (Date.parse(createdAt) > Date.parse(now)) throw new Error("Backup is from the future");
+  const ivBytes = decodeCanonicalBase64(iv, "IV", { exactBytes: gcmIvBytes });
+  const tagBytes = decodeCanonicalBase64(tag, "auth tag", { exactBytes: gcmAuthTagBytes });
+  const ciphertextBytes = decodeCanonicalBase64(ciphertext, "ciphertext", {
+    maxLength: maxBytes * 3,
+    allowEmpty: false,
+  });
+  const decipher = createDecipheriv("aes-256-gcm", capturedKey, ivBytes, { authTagLength: gcmAuthTagBytes });
   decipher.setAAD(Buffer.from(JSON.stringify(metadata)));
-  decipher.setAuthTag(Buffer.from(tag, "base64"));
-  const payload = Buffer.concat([decipher.update(Buffer.from(ciphertext, "base64")), decipher.final()]);
+  decipher.setAuthTag(tagBytes);
+  const payload = Buffer.concat([decipher.update(ciphertextBytes), decipher.final()]);
   if (digest(payload) !== metadata.payloadSha256) throw new Error("Backup payload digest mismatch");
   const parsed = JSON.parse(payload.toString("utf8"));
+  if (!isPlainObject(parsed)) throw new Error("Invalid backup payload");
   validateRequiredState(parsed);
-  const databaseDump = Buffer.from(parsed.databaseDump, "base64");
+  const databaseDump = decodeCanonicalBase64(parsed.databaseDump, "database dump", { allowEmpty: false });
   if (
     digest(databaseDump) !== metadata.dumpSha256 ||
-    (expectedDumpSha256 && expectedDumpSha256 !== metadata.dumpSha256)
+    (expectedDumpSha256 !== undefined && expectedDumpSha256 !== metadata.dumpSha256)
   ) {
     throw new Error("Database revision digest mismatch");
   }
