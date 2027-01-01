@@ -19,6 +19,8 @@ Google Tag Manager is the only sender of Google Analytics 4 data on the public p
 
 All enhanced measurement options must stay off for the data stream (`G-LPMWZSTHGK`). Otherwise Google counts route changes twice and records link addresses, which name contributors. Nothing in this repository can enforce that setting, or the property's data retention period.
 
+Event-level data is kept for 14 months, the longest period a standard property offers. The aggregated standard reports are not limited by that setting. Decision `DEC-13` in the [decision register](GOVERNANCE.md#decision-register) records the terms.
+
 ## Checks
 
 [`analytics.test.ts`](../apps/web/test/analytics.test.ts) covers the reported addresses. [`analytics.spec.ts`](../apps/web/browser/analytics.spec.ts) serves the built site as the production host with Google's script replaced, and checks the events and the content policy.
