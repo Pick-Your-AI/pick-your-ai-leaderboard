@@ -93,27 +93,75 @@ def render(publication_data=None):
     project_url = pub.get("project_url", "{{PROJECT_URL}}")
     program_url = issue_urls.get(backlog["program"]["id"], pub.get("program_url", "{{PROGRAM_URL}}"))
     out = {}
-    out["README.md"] = f"""# Pick Your AI contributor leaderboard
+    out["README.md"] = f"""<p align="center">
+  <img src="docs/images/banner.png" alt="pick-your-ai-leaderboard by Pick Your AI" width="100%">
+</p>
 
-Make everyone's work visible through public, evidence-backed contributor portfolios and independent leaderboards across the [Pick-Your-AI organization](https://github.com/Pick-Your-AI).
+**Pick Your AI** · [All repositories](https://github.com/Pick-Your-AI) · [Docs](docs/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-This repository contains the complete delivery baseline: **{len(epics)} epics, {len(packages)} work packages, {n_tasks} checklist tasks, {n_edges} delivery dependencies and {len(metrics['metrics'])} metric definitions**, plus local runtime scaffolding, versioned contracts and ingestion primitives. The public live service remains planned work. Merged code and passing synthetic tests do not establish production source coverage or release acceptance.
+<div align="center">
 
-- [Delivery Project]({project_url}) · [Program issue]({program_url})
-- [Product scope](docs/PRODUCT.md) · [Delivery plan and complete task list](docs/DELIVERY_PLAN.md)
-- [Metric catalog](docs/METRICS.md) · [Vocabulary source index](INDEX.md) · [UI concept](docs/UI.md) · [Architecture](docs/ARCHITECTURE.md)
-- [Contribution and ownership](CONTRIBUTING.md) · [Governance](docs/GOVERNANCE.md)
-- [Organization boundaries and current inventory](docs/organization-boundaries.md) · [Historical source audit](docs/SOURCE_AUDIT.md)
-- [Project configuration and dependency readback](docs/project-configuration-readback-20261018.md)
-- [Release and operations plan](docs/OPERATIONS_PLAN.md)
+# Pick Your AI Contributor Leaderboard
+
+![Node 24 LTS](https://img.shields.io/badge/node-24%20LTS-115E59?logo=nodedotjs&logoColor=white)
+![Type Infrastructure](https://img.shields.io/badge/type-Infrastructure-0F766E)
+![License MIT](https://img.shields.io/badge/license-MIT-115E59)
+[![CI](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/actions/workflows/browser-ci.yml/badge.svg)](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/actions/workflows/browser-ci.yml)
+
+**Track evidence-backed contributor leaderboards and portfolios for Pick Your AI with versioned contracts and metrics.**
+
+</div>
+
+---
+
+{marker}## About
+
+Make everyone's work visible through public, evidence-backed contributor portfolios and independent leaderboards across the [Pick-Your-AI organization](https://github.com/Pick-Your-AI), part of **Pick Your AI** (a volunteer project that is being set up as a non-profit).
+
+> [!NOTE]
+> **Pre-launch preview status.** The static frontend preview publishes automatically from `main` to `https://leaderboard.pickyour.ai` (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)), while backend deployment and public launch acceptance remain planned work ([issue #131](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/issues/131)). Merged code and passing synthetic tests do not establish production source coverage or release acceptance.
+
+This repository contains the complete delivery baseline — **{len(epics)} epics, {len(packages)} work packages, {n_tasks} checklist tasks, {n_edges} delivery dependencies and {len(metrics['metrics'])} metric definitions** — alongside the Node.js 24 / TypeScript runtime workspaces, versioned contracts, metric engine, and PostgreSQL ingestion primitives.
 
 The proposed product name is **Pick Your AI Credits**, with the tagline **Contributions, with evidence.** Recognition covers PRs, code and deletions, review, issues, triage, planning, research, documentation, design, accessibility, testing, maintenance and community work. There is no universal contributor score. Every board exposes its unit, period, source coverage and counting policy; observed activity, accepted outcomes and reviewed recognition remain distinct.
 
-## Start contributing
+- [Delivery Project 6]({project_url}) · [Program issue]({program_url}) · [Product scope](docs/PRODUCT.md) · [Vocabulary source index](INDEX.md) · [AI reader guide](llms.txt)
 
-Choose an issue from the Project, review its prerequisites and agree ownership before moving it to Ready. GitHub Assignees are authoritative. Work starts unassigned in Backlog; no dates, estimates or owners are invented. Use native sub-issues for the program → epic → work-package hierarchy and checklists for tasks. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing the plan or implementing a package.
+### Repository layout
 
-## Validate the planning baseline
+| Path | Responsibility |
+| --- | --- |
+| `apps/web` | React 19 + Vite static UI for public boards, contributor directory, evidence drawer, live wall, and protected controls |
+| `apps/service` | Fastify anonymous read API, public projection endpoints, and SSE snapshot revision notices |
+| `apps/worker` | Bounded worker entrypoint requiring an explicitly supplied protected host module |
+| `apps/pipeline` | Integrated source-to-metric and publication runtime adapters backed by PostgreSQL |
+| `apps/controls` | Protected contributor-control routes, authorization boundaries, identity corrections, and policy previews |
+| `packages/contracts` | Versioned leaderboard schemas (`zod`) and shared TypeScript client types |
+| `packages/github` | Permission-aware GitHub source adapters, normalizers, and bounded pagination |
+| `packages/metrics` | Pure metric definitions (`v1` registry), counting, deduplication, and eligibility evaluation |
+| `packages/ingestion` | [Separate webhook receiver](packages/ingestion/README.md#http-and-worker-runtime), durable PostgreSQL inbox/outbox, replay, and internal snapshots |
+| `infra/` | Database migrations (`infra/db`), observability monitor, encrypted PostgreSQL recovery drills, and retention |
+| `planning/` | Structured JSON delivery baseline (`project-backlog.json`, `metrics-and-ingestion.json`, UI and audit manifests) |
+| `docs/` | Generated delivery/metric specs plus runtime, ingestion, pipeline, deployment, and recovery guides |
+| `deploy/` & `scripts/` | Static Apache config, GoDaddy release tooling, planning validators, and doc generator (`render_docs.py`) |
+
+## Install
+
+Prerequisites:
+
+- **Python 3.12+** (standard library only) for planning baseline validation and doc generation
+- **Node.js 24 LTS** (`>=24 <25`) and **npm 11+** for workspace builds, typechecks, and runtime tests
+- **Docker Compose** (optional) to run the local PostgreSQL 17 database defined in `compose.yaml`
+
+```bash
+git clone https://github.com/Pick-Your-AI/pick-your-ai-leaderboard.git
+cd pick-your-ai-leaderboard
+npm ci
+```
+
+## Quick Start
+
+### Validate the planning baseline
 
 Python 3.12 or newer is sufficient; there are no third-party dependencies for these checks.
 
@@ -125,18 +173,137 @@ python scripts/render_docs.py --check
 
 These checks cover planning integrity, mappings, dependency cycles, local links and generated documentation. They do not prove upstream API completeness, metric correctness in production, an accessible implementation, deployment or source accuracy. The corresponding issues retain those acceptance gates.
 
-## Repository boundaries
+### Build and test the local runtime
+
+Build workspaces before running tests so packages load compiled `dist` outputs:
+
+```bash
+npm run build
+npm run typecheck
+npm test
+```
+
+### Run local PostgreSQL and dev servers
+
+Copy `.env.example` to the root `.env` if it is missing. Wait for PostgreSQL to accept TCP connections before applying migrations.
+
+```bash
+if [ ! -e .env ] && [ ! -L .env ]; then
+  cp .env.example .env
+fi && docker compose up --wait db && npm run db:migrate
+```
+
+Then start the service and web app in separate terminals.
+
+```bash
+npm run dev:service   # binds to 127.0.0.1:3001
+npm run dev:web       # binds to 127.0.0.1:5173
+```
+
+Open the [fictional prototype](http://127.0.0.1:5173/prototype?ui=prototype) to explore sample boards and evidence. The demo only needs the web dev server. The default API mode shows rankings as unavailable until the service has an approved public snapshot source. Migrations and fixture seeding only prepare the local database. See the [local runtime guide](docs/runtime-foundation.md#local-startup) for details.
+
+For collection with an approved host module, follow the [worker entrypoint guide](docs/worker-entrypoint.md).
+
+## Usage
+
+### Workspace commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm run build` | Compile all workspace packages and applications |
+| `npm run format:check` | Verify Prettier formatting across the repository |
+| `npm run typecheck` | Run formatting check plus TypeScript typechecking across workspaces |
+| `npm test` | Run Node.js unit and integration tests across `packages/`, `apps/`, and `infra/` |
+| `npm run test:browser` | Typecheck the browser suite and run Playwright and axe-core accessibility tests. On a fresh machine, run `npx --no-install playwright install chromium` first to install the pinned Chromium. See [the local browser setup](docs/ui-validation.md#run-locally-or-on-a-fork) for system dependencies. |
+| `WALL_SOAK_HEADFUL=1 npm run test:wall-soak` | Run the eight-hour live-wall soak with real tab visibility checks. Install the pinned Chromium as above and see [the soak guide](docs/public-wall-soak.md) for display and clean tracked tree requirements. |
+| `npm run db:migrate` | Apply pending PostgreSQL schema migrations in `infra/db/` |
+| `ALLOW_LOCAL_DB_ROLLBACK=1 npm run db:rollback` | Roll back the most recent migration in the local database |
+| `ALLOW_SYNTHETIC_FIXTURES=1 npm run db:seed:synthetic` | Seed explicitly synthetic fixtures into a local database |
+| `npm run db:validate` | Apply migrations, roll back the last one, and reapply it. Point `DATABASE_URL` at a clean disposable local database. |
+
+### Documentation map
+
+| Topic | Document |
+| --- | --- |
+| Delivery Project & Program | [Delivery Project]({project_url}) · [Program issue]({program_url}) |
+| Product scope & UI concept | [Product scope](docs/PRODUCT.md) · [UI concept](docs/UI.md) |
+| Delivery plan & task list | [Delivery plan](docs/DELIVERY_PLAN.md) · [Structured planning baseline](planning/README.md) |
+| Metrics, vocabulary & AI readers | [Metric catalog](docs/METRICS.md) · [Vocabulary source index](INDEX.md) · [AI reader guide](llms.txt) · [Untrusted external text](docs/agent-reading.md) |
+| Architecture & local runtime | [Architecture](docs/ARCHITECTURE.md) · [Local runtime setup](docs/runtime-foundation.md) |
+| Ingestion & pipeline runtime | [Ingestion operations](docs/INGESTION.md) · [Integrated pipeline runtime](docs/PIPELINE.md) |
+| Operations, deployment & recovery | [Release and operations plan](docs/OPERATIONS_PLAN.md) · [Static deployment](docs/DEPLOYMENT.md) · [Recovery](docs/RECOVERY.md) · [Observability](docs/OBSERVABILITY.md) |
+| Governance & audits | [Contribution and ownership](CONTRIBUTING.md) · [Governance](docs/GOVERNANCE.md) · [Organization boundaries](docs/organization-boundaries.md) · [Historical source audit](docs/SOURCE_AUDIT.md) · [Project readback](docs/project-configuration-readback-20261018.md) |
+
+## Configuration
+
+Use [`.env.example`](.env.example) to configure the Node.js service and database commands in the root `.env`. Never commit credentials, tokens, or real contributor exports.
+
+| Variable | Default in `.env.example` | Purpose |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | Node runtime environment |
+| `SERVICE_HOST` / `SERVICE_PORT` | `127.0.0.1` / `3001` | Local bind host and port for `@pick-your-ai/service` |
+| `DATABASE_URL` | `postgres://leaderboard:leaderboard@127.0.0.1:5432/leaderboard_dev` | Local PostgreSQL 17 connection string for `compose.yaml` |
+| `ALLOW_SYNTHETIC_FIXTURES` | `0` | Must be explicitly set to `1` to load synthetic fixtures into a local DB |
+
+`PUBLIC_ORIGIN` and `CONTROLS_OAUTH_CALLBACK` in `.env.example` are planning examples. The controls host supplies the exact HTTPS origin when constructing the server. Register `${{origin}}/controls/auth/callback` with the OAuth provider as described in the [contributor controls integration guide](docs/contributor-controls.md#integration).
+
+The web frontend defaults to the same-origin `/api/v1`. To override it, export `VITE_PUBLIC_API_BASE` in the shell before running `npm run dev:web` or `npm run build`, or set it in `apps/web/.env.local`. Vite loads its environment files from `apps/web`.
+
+## Workflow Diagram
+
+Data flow from [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) showing the modular boundary between source collection, canonicalization, versioned projection, and public read surfaces:
+
+```mermaid
+flowchart LR
+  G[GitHub signed deliveries]:::source --> I[Durable inbox]:::gate
+  R[Backfill and reconciliation]:::source --> W[Worker and source adapters]:::gate
+  I --> W
+  W --> L[Canonical observations and contribution roles]:::output
+  E[Reviewed recognition receipts]:::source --> P[Versioned eligibility and projections]:::gate
+  L --> P
+  P --> S[Atomic public snapshot]:::output
+  S --> A[Read API and cache]:::output
+  A --> U[Public web and live wall]:::final
+  S --> N[SSE revision notices]:::output
+  N --> U
+```
+
+## Development
+
+Choose an issue from the Project, review its prerequisites and agree ownership before moving it to Ready. GitHub Assignees are authoritative. Work starts unassigned in Backlog; no dates, estimates or owners are invented. Use native sub-issues for the program → epic → work-package hierarchy and checklists for tasks. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before changing the plan or implementing a package.
+
+When editing `README.md` or any other generated baseline document, update the structured JSON in `planning/` or the renderer in `scripts/render_docs.py` and re-run `python scripts/render_docs.py`.
+
+### CI workflows
+
+| Workflow | Checks |
+| --- | --- |
+| `validate-plan.yml` | Planning baseline integrity, Python unit tests, and `scripts/render_docs.py --check` |
+| `runtime-ci.yml` | Workspace build, Prettier formatting, TypeScript typecheck, Node.js unit/integration tests, and PostgreSQL migration validation |
+| `validate-ingestion.yml` | PostgreSQL ingestion transaction and concurrency checks |
+| `browser-ci.yml` | Playwright browser smoke and axe-core accessibility checks |
+| `recovery-ci.yml` | Isolated encrypted PostgreSQL 17 backup/restore drill |
+| `brand-check.yml` | Pick Your AI brand kit compliance check (`warn` mode) |
+| `prepare-site.yml` & `deploy-static.yml` | Checked static site build provenance and automatic preview deploy to `leaderboard.pickyour.ai` |
+
+## Notes
+
+### Repository boundaries
 
 The [research repository](https://github.com/Pick-Your-AI/pick-your-ai-research) owns research decisions and its frozen builder v1 contracts. The [website repository](https://github.com/Pick-Your-AI/pick-your-ai-website) owns the web builder; the [Android](https://github.com/Pick-Your-AI/pick-your-ai-android) and [Apple](https://github.com/Pick-Your-AI/pick-your-ai-apple) repositories own their native applications. The [organization repository](https://github.com/Pick-Your-AI/.github) owns shared guidance. This repository owns contributor-recognition contracts, the local runtime and public-service delivery. The [dated organization inventory](docs/organization-boundaries.md) records stable identifiers and existing work. Live owners, source issues and native relationships remain authoritative.
 
 The structured plan lives in [planning/](planning/README.md). See [local runtime setup](docs/runtime-foundation.md) for Node.js 24 startup, database migrations and explicitly synthetic fixtures, and [ingestion operations](docs/INGESTION.md) for the separate collector primitives. Public hosting and the proposed contributor subdomain require their own approved decisions and operational proof.
 
-[MIT license](LICENSE) · [Security reporting](SECURITY.md)
-
-## Contributor routing
+### Contributor routing
 
 For a blocked decision, use [the repository routing procedure](CONTRIBUTING.md#routing-decisions).
 Start with the existing issue and its accepted owner; preserve its scope and evidence requirements.
+
+## License
+
+Code and documentation are licensed under the MIT License; see [LICENSE](LICENSE).
+
+[MIT license](LICENSE) · [Security reporting](SECURITY.md)
 """
     out["docs/DELIVERY_PLAN.md"] = f"""# Delivery plan
 
@@ -526,7 +693,10 @@ These files are the versioned source for generated documentation. GitHub issues 
 
 Update related mappings when changing a package or metric. Recompute the UI map's master SHA with `python scripts/sync_baseline.py` after an intentional backlog edit, then run `python scripts/render_docs.py`. Validation detects missing references, mismatched definitions and generated-document drift. It does not fetch sources or authorize deployment.
 """
-    return {name: marker + text.rstrip() + "\n" for name, text in out.items()}
+    return {
+        name: (text.rstrip() + "\n" if name == "README.md" else marker + text.rstrip() + "\n")
+        for name, text in out.items()
+    }
 
 
 def main():
