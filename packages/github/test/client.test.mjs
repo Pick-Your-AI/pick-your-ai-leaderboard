@@ -291,6 +291,56 @@ test("read transport rejects mutation documents, credential URLs, cross-origin l
   await assert.rejects(linked.scanRest(scan), (error) => error.outcome.kind === "unsafe_request");
 });
 
+test("readOnlyQuery enforces GraphQL block-string, single-line string, and comment lexing", async () => {
+  let calls = 0;
+  const client = create(async () => {
+    calls++;
+    return json({ data: { viewer: { login: "ok" } } });
+  });
+
+  const rejected = [
+    'query Q($a: String = """a\\\\""" """) { viewer { login } }\nmutation M { deleteBranch }\n# """',
+    'query Q($a: String = """a\\\\""" """) { viewer { login } }\nsubscription S { events }\n# """',
+    'query Q($a: String = """a\\\\\\""" """) { viewer { login } }\nmutation M { deleteBranch }\n# """',
+    'query Q($a: String = """hello \\"""""" ) { viewer { login } }\nmutation M { deleteBranch }',
+    'query Q($a: String = """\\""") { viewer { login } }',
+    'query { a(x: """unterminated) } mutation { deleteBranch } # "',
+    'query Q($a: String = "unterminated\nmutation M { deleteBranch }\n# ") { viewer { login } }',
+    'query Q($a: String = "unterminated\rmutation M { deleteBranch }\r# ") { viewer { login } }',
+    'query Q($a: String = "unterminated\r\nmutation M { deleteBranch }\r\n# ") { viewer { login } }',
+    'query Q($a: String = "unterminated\\\nmutation M { deleteBranch }\n# ") { viewer { login } }',
+    "query { viewer { login } } # comment\rmutation M { deleteBranch }",
+    "\uFEFFmutation M { deleteBranch }",
+    "query { viewer { login } },mutation M { deleteBranch }",
+    { replace: () => "query { viewer { login } }", toJSON: () => "mutation M { deleteBranch }" },
+  ];
+
+  for (const unsafeQuery of rejected) {
+    await assert.rejects(
+      client.graphql("a", unsafeQuery),
+      (error) => error instanceof GithubClientError && error.outcome.kind === "unsafe_request",
+    );
+  }
+  assert.equal(calls, 0);
+
+  const allowed = [
+    'query Q($a: String = """hello \\""" mutation subscription """) { viewer { login } }',
+    'query Q($a: String = """\\"""mutation""") { viewer { login } }',
+    'query Q($a: String = """a\\\\""" mutation """) { viewer { login } }',
+    'query Q($a: String = """hello \\"""""" ) { viewer { login } }',
+    'query Q($a: String = """line1\r\nmutation\r\nline2""") { viewer { login } }',
+    'query Q($a: String = """""", $b: String = "") { viewer { login } }',
+    'query Q($a: String = "mutation", $b: String = "a\\"subscription\\\\") { viewer { login } }',
+    '# mutation subscription """ "\nquery { viewer { login } }',
+    "\uFEFFquery { viewer { login } }",
+  ];
+
+  for (const safeQuery of allowed) {
+    assert.deepEqual(await client.graphql("a", safeQuery), { viewer: { login: "ok" } });
+  }
+  assert.equal(calls, allowed.length);
+});
+
 test("partial GraphQL data never completes a checkpoint and malformed pagination fails closed", async () => {
   const checkpoints = new MemoryStore();
   const client = create(
