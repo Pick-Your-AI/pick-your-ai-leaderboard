@@ -23,9 +23,18 @@ const counts = async (h) =>
 
 async function calendarHarness(t, periods = ["month", "quarter", "year"], initial = opening) {
   let current = initial;
+  // Keep the shared fixtures' ages relative to this calendar boundary. The
+  // client still needs a running wall clock for retry backoff.
+  const daysBefore = (days) => new Date(Date.parse(initial) - days * 86_400_000).toISOString();
   const h = await harness(t, {
     discoveryAuthority: true,
     now: () => current,
+    transformPayloads: (payloads) =>
+      payloads.map((payload) => ({
+        ...payload,
+        created_at: daysBefore(payload.id === 1001 ? 2 : 45),
+        updated_at: daysBefore(1),
+      })),
     webhookDispatch: true,
     probeRepository: async (repo) => ({
       repositoryId: repo.id,
@@ -37,7 +46,12 @@ async function calendarHarness(t, periods = ["month", "quarter", "year"], initia
       config.scopes = periods.map((period) => ({ ...publicScope, period }));
     },
   });
-  await insertOperatorDelivery(h, 941);
+  // PGlite has its own clock. Keep this fixture's source facts visible at
+  // the initial cutoff, including after a restart or a bound retry.
+  await h.db.query(
+    `ALTER TABLE leaderboard_ingestion.source_facts ALTER COLUMN observed_at SET DEFAULT '${new Date(initial).toISOString()}'::timestamptz`,
+  );
+  await insertOperatorDelivery(h, 941, daysBefore(2));
   assert.equal(await h.runtime.inbox.complete(await h.runtime.inbox.claim()), true);
   return {
     h,
