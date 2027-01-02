@@ -1,33 +1,10 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { build } from "vite";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { configuredTest } from "./configured-test.ts";
 
-// Build the actual application with explicit public-controls configuration.
-// The ordinary deployment's absent configuration must not silently skip the
-// positive homepage checks or auto-enable a controls endpoint in production.
-const test = base.extend<{}, { configuredApp: string }>({
-  configuredApp: [
-    async ({}, use) => {
-      const directory = await mkdtemp(join(tmpdir(), "lb-discovery-"));
-      try {
-        await build({
-          root: fileURLToPath(new URL("..", import.meta.url)),
-          define: { "import.meta.env.VITE_PUBLIC_CONTROLS_BASE": JSON.stringify("/controls") },
-          build: { outDir: directory, emptyOutDir: true },
-          logLevel: "error",
-        });
-        await use(directory);
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
-    { scope: "worker" },
-  ],
-});
+const test = configuredTest();
 test.use({ storageState: { cookies: [], origins: [] } });
 const at = "2026-10-18T12:00:00.000Z";
 const pin = "synthetic-history-selected";

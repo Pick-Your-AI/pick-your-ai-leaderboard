@@ -1,33 +1,14 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { build } from "vite";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { configuredBuild } from "./configured-builds.ts";
 
 const configuredControls = "https://accounts.example.invalid/controls/";
 const test = base.extend<{ controlsBase: string; configuredApp: string }>({
   controlsBase: [configuredControls, { option: true }],
-  configuredApp: [
-    async ({ controlsBase }, use) => {
-      const directory = await mkdtemp(join(tmpdir(), "lb-correction-entry-"));
-      try {
-        await build({
-          root: fileURLToPath(new URL("..", import.meta.url)),
-          define: {
-            "import.meta.env.VITE_PUBLIC_API_BASE": JSON.stringify("/api/v1"),
-            "import.meta.env.VITE_PUBLIC_CONTROLS_BASE": JSON.stringify(controlsBase),
-          },
-          build: { outDir: directory, emptyOutDir: true },
-          logLevel: "error",
-        });
-        await use(directory);
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
-    { scope: "test" },
-  ],
+  configuredApp: async ({ controlsBase }, use) => {
+    await use(await configuredBuild(controlsBase, "/api/v1"));
+  },
 });
 test.use({ storageState: { cookies: [], origins: [] } });
 
