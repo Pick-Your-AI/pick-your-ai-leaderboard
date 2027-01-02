@@ -2,27 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { documentPolicy, documentPolicyForApiBase, documentHeaders } from "../security-policy.ts";
 
-test("production CSP has no executable inline, external, image or embedding allowance", () => {
+test("production CSP allows only same-origin and named Google analytics sources", () => {
   const rules = new Map(
     documentPolicy.split("; ").map((rule) => {
       const [name, ...values] = rule.split(" ");
       return [name, values.join(" ")];
     }),
   );
-  for (const name of [
-    "default-src",
-    "script-src-attr",
-    "img-src",
-    "object-src",
-    "base-uri",
-    "frame-src",
-    "worker-src",
-  ]) {
+  for (const name of ["default-src", "script-src-attr", "object-src", "base-uri", "frame-src", "worker-src"]) {
     assert.equal(rules.get(name), "'none'");
   }
-  for (const name of ["script-src", "style-src", "font-src", "connect-src", "form-action"]) {
+  for (const name of ["style-src", "font-src", "form-action"]) {
     assert.equal(rules.get(name), "'self'");
   }
+  const analytics = "https://www.googletagmanager.com https://*.google-analytics.com";
+  assert.equal(rules.get("script-src"), "'self' https://www.googletagmanager.com");
+  assert.equal(rules.get("img-src"), analytics);
+  assert.equal(rules.get("connect-src"), `'self' ${analytics}`);
+  assert.doesNotMatch(documentPolicy, /unsafe-|data:|blob:/);
   assert.equal(rules.has("frame-ancestors"), false);
   assert.equal(documentHeaders["Content-Security-Policy"], "frame-ancestors 'none'");
   assert.equal(documentHeaders["X-Content-Type-Options"], "nosniff");
