@@ -26,6 +26,22 @@ The current workspace inventory is:
 
 The [architecture baseline](ARCHITECTURE.md) also records planned boundaries such as `packages/ui`, which is not a current workspace. A directory or passing test does not establish completion of the associated work package.
 
+## Node test concurrency
+
+The root `npm test` runs at most two test files in parallel, or one when Node reports only one or two available CPUs. Each file still runs in its own process. Database tests can each allocate a PGlite instance, so a lower limit can reduce peak memory at the cost of a longer run. The limit applies to one runner and leaves concurrency inside each file unchanged.
+
+Run `npm test -- --test-concurrency=1` to run files serially, or set `TEST_CONCURRENCY=1` in the environment. The runner also accepts `npm test -- --test-concurrency 1`. Use a decimal integer from `1` to `4294967295` without leading zeros. Empty, repeated or invalid options and conflicting environment and command-line values fail before discovery. If both sources specify the same value, the runner accepts it.
+
+For a direct comparison or other Node options, put all flags before the first file pattern. Node stops parsing options at that point.
+
+```sh
+node --test --test-concurrency=1 \
+  "packages/{contracts,github,metrics,ingestion}/test/**/*.test.{js,mjs,ts}" \
+  "apps/*/test/**/*.test.{js,mjs,ts}" \
+  "infra/{db,recovery,observability,retention}/test/**/*.test.mjs" \
+  "tests/*.test.mjs"
+```
+
 ## Local startup
 
 Copy `.env.example` to `.env` and start PostgreSQL with `docker compose up -d db`. Apply migrations with `npm run db:migrate`. In separate terminals run `npm run dev:service`, `npm run dev:web`, and `npm run dev:worker`. The service binds to `127.0.0.1:3001`, the web development server uses `127.0.0.1:5173`, and the worker requires an explicit protected host module before it can collect. See [the worker entrypoint](worker-entrypoint.md) for bounded invocation and shutdown behavior.

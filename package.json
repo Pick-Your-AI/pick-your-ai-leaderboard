@@ -21,7 +21,7 @@
     "format:check": "node scripts/format-source.mjs --check",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "pretypecheck": "npm run format:check",
-    "test": "node --test \"packages/{contracts,github,metrics,ingestion}/test/**/*.test.{js,mjs,ts}\" \"apps/*/test/**/*.test.{js,mjs,ts}\" \"infra/{db,recovery,observability,retention}/test/**/*.test.mjs\"",
+    "test": "node scripts/run-tests.mjs",
     "dev:web": "npm run dev --workspace @pick-your-ai/web",
     "dev:service": "npm run dev --workspace @pick-your-ai/service",
     "dev:worker": "npm run dev --workspace @pick-your-ai/worker",
