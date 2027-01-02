@@ -19,7 +19,7 @@ export default defineConfig({
     baseURL,
     browserName: "chromium",
     actionTimeout: 10_000,
-    trace: "retain-on-failure",
+    trace: process.env.CI ? "retain-on-failure" : "off",
     screenshot: "only-on-failure",
     storageState: {
       cookies: [],

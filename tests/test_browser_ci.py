@@ -40,6 +40,17 @@ class BrowserCiContractTests(unittest.TestCase):
         ):
             self.assertIn(setting, text)
 
+    def test_local_trace_opt_in_and_ci_failure_evidence(self):
+        config = (ROOT / "apps/web/playwright.config.ts").read_text(encoding="utf-8")
+        self.assertIn('trace: process.env.CI ? "retain-on-failure" : "off"', config)
+        self.assertIn('screenshot: "only-on-failure"', config)
+        self.assertIn("retries: 0", config)
+        self.assertIn("CI: true", WORKFLOW.read_text(encoding="utf-8"))
+        security_spec = ROOT / "apps/web/browser/configured-security-policy.spec.ts"
+        self.assertIn('test.use({ trace: "on" })', security_spec.read_text(encoding="utf-8"))
+        guide = (ROOT / "docs/ui-validation.md").read_text(encoding="utf-8")
+        self.assertIn("npm run test:browser -- public.spec.ts --trace on", guide)
+
     def test_commands_use_locked_browser_and_existing_package_scripts(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
