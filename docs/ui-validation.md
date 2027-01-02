@@ -18,6 +18,28 @@ On Linux, install browser system dependencies with `npx --no-install playwright 
 
 The [browser workflow](../.github/workflows/browser-ci.yml) defines `Browser accessibility and resource checks` for every pull request (including forks) and push to main on Ubuntu 24.04, with a 20-minute job limit, read-only repository permission, no stored checkout credentials and no deployment secrets. It clean-installs locked dependencies, installs the matching Chromium and system dependencies, builds production workspaces, checks formatting and types, and runs the browser suite. Actions are pinned to full commit SHAs verified against their official repositories. Failures fail the job without retries or `continue-on-error`. The artifact step runs even after failure, has a two-minute limit, and retains reports, screenshots and failure traces for seven days. These artifacts contain synthetic data only. The [2026-10-19 main-push browser run](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/actions/runs/39219257834) has [qualified hosted synthetic evidence](https://github.com/Pick-Your-AI/pick-your-ai-leaderboard/pull/342#issuecomment-6262743025) bound to `d94468b5`; fork execution still needs separate evidence, and local workflow validation is not a hosted-browser pass. Repository rules must select this check after publication before merge enforcement can be claimed.
 
+### Trace a local failure
+
+Local runs with `CI` unset skip trace recording, including on failure. Failure
+screenshots remain enabled. Any nonempty `CI` value (even `false`) records each
+attempt and keeps failure traces. The configured security policy test still
+explicitly records a trace in both environments.
+
+To capture the first attempt without adding retries, rerun just the failing test.
+For example, from the repository root, use fresh output paths for each run:
+
+```sh
+PLAYWRIGHT_HTML_OUTPUT_DIR=test-results/diagnostic-1-html \
+  npm run test:browser -- public.spec.ts --trace on --grep 'cold production read' --output test-results/diagnostic-1
+npx --no-install playwright show-trace test-results/diagnostic-1/*/trace.zip
+```
+
+Replace the spec and title with your failing test. Playwright clears its output
+directories on startup. Keep concurrent runs in separate checkouts
+with independent loopback ports, or wait for port 4187 to be free. Use synthetic
+fixtures only. Traces can include DOM snapshots, network bodies and credentials.
+Inspect them locally and share only redacted observations and byte counts.
+
 ## Automated evidence
 
 - All 31 canonical public-route examples and required-state examples run at 320, 360, 768, 1024 and 1280 CSS pixels in light and dark media settings. Checks require rendered headings, the synthetic notice, no uncaught page errors, no horizontal page overflow, and no axe violations for WCAG 2.0/2.1/2.2 A/AA plus best practices. Scoped unknown, empty, partial, unsupported, pending, stale, rebuilding, failed, suppressed, deleted and corrected examples are included. Protected `/account` and `/admin` routes are implemented in the [application entry point](../apps/web/src/main.tsx); this public-route matrix does not certify their manual accessibility acceptance.
