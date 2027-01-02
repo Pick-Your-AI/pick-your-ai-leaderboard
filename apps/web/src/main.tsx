@@ -1,5 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { restrictToOwnScripts, startAnalytics } from "./lib/analytics.ts";
 import { applyThemePreference, readThemePreference } from "./lib/theme.ts";
 import { prototypeNavigation } from "./lib/prototype-url.ts";
 import "./styles/brand/fonts.css";
@@ -14,6 +15,10 @@ const path = location.pathname.replace(/\/+$/, "") || "/";
 if (path !== location.pathname)
   history.replaceState(history.state, "", `${location.origin}${path}${location.search}${location.hash}`);
 
+const isPrivatePage = ["/account", "/admin"].includes(location.pathname);
+if (isPrivatePage) restrictToOwnScripts();
+else startAnalytics();
+
 const root = createRoot(document.getElementById("root")!);
 let mode = new URLSearchParams(location.search).get("ui");
 try {
@@ -22,7 +27,7 @@ try {
 } catch {
   mode ??= import.meta.env.VITE_UI_MODE;
 }
-if (["/account", "/admin"].includes(location.pathname)) {
+if (isPrivatePage) {
   void import("./controls/App.tsx").then(({ ControlsApp }) => root.render(<ControlsApp />));
 } else if (location.pathname === "/start") {
   // New-entry discovery runs before any snapshot reader or persisted prototype mode.

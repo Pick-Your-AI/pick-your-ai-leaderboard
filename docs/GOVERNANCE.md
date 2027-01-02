@@ -313,6 +313,30 @@ The [release-phase decision](release-decision.md) defines transition evidence an
 
 **Decision record:** docs/maintenance-classification.md
 
+**Id:** DEC-13
+
+**Question:** May the public pages load Google Analytics by default, and how long is its data kept?
+
+**Recommended:** Yes, on reviewed terms: page views only, no contributor identity, no advertising, and 14 months of event-level data
+
+### Alternatives
+
+- No third-party analytics on the public pages
+- Load analytics only after a visitor opts in
+- Shorter event-level retention: Google Analytics also offers 2 months
+
+**Decision role:** Organization maintainer with privacy and security review
+
+### Before
+
+- LB-18.03
+
+**Status:** Proposed in pull request #661; merging that pull request records acceptance
+
+**Decision:** Allow Google Analytics 4 through Google Tag Manager on the public pages as an explicit exception to the LB-18.03.T5 default. Report one page_view per page with contributor, contribution, project and activity pages named only by pattern. Send no searches, filters or contributor names. Deny advertising storage everywhere and analytics storage in the EEA, the United Kingdom and Switzerland. Load nothing from Google on /account and /admin. Keep event-level data for 14 months, the longest period a standard Google Analytics property offers; its aggregated standard reports are not limited by that setting. Session recording and any other tracker stay excluded.
+
+**Decision record:** docs/analytics.md
+
 ## Related policies
 
 [Contribution workflow](../CONTRIBUTING.md) · [Metric catalog](METRICS.md) · [Release gates](OPERATIONS_PLAN.md) · [Structured decision register](../planning/decision-register.json)
